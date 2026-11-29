@@ -1,9 +1,10 @@
 // Maat service worker.
 // - Shows push notifications and opens the matching card.
 // - Keeps the offline fallback page for failed document navigations.
-// - Cache-first local storage for immutable card media (/api/media/*) and static art (/maat/*, /icons/*),
-//   shared across every role (owner, staff, client). Because every uploaded card image receives a brand-new
-//   Convex storageId, updating a logo/background/cover automatically requests a new URL with zero stale cache.
+// - Keeps card media (/api/media/*) and static art (/maat/*, /icons/*) on the device, shared by every role.
+//   Card media is cache-first: every uploaded image gets a brand-new Convex storageId, so a new logo or
+//   background is a new URL. Static art keeps its file name when replaced, so it's served from the cache
+//   while a fresh copy is fetched for next time.
 const OFFLINE_CACHE = "maat-offline-v1";
 const MEDIA_CACHE = "maat-media-v1";
 const KEEP_CACHES = new Set([OFFLINE_CACHE, MEDIA_CACHE]);
@@ -78,11 +79,7 @@ async function trimMediaCache(cache) {
   await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
 }
 
-async function cacheFirstMedia(request) {
-  const cache = await caches.open(MEDIA_CACHE);
-  const hit = await cache.match(request);
-  if (hit) return hit;
-
+async function fetchAndStore(cache, request) {
   const response = await fetch(request);
   if (response.ok && response.status === 200) {
     const contentType = response.headers.get("content-type") || "";
@@ -94,9 +91,21 @@ async function cacheFirstMedia(request) {
   return response;
 }
 
+async function cachedMedia(event) {
+  const { request } = event;
+  const cache = await caches.open(MEDIA_CACHE);
+  const hit = await cache.match(request);
+  if (!hit) return fetchAndStore(cache, request);
+  // Static art may have been replaced under the same name: refresh it for next time.
+  if (!new URL(request.url).pathname.startsWith("/api/media/")) {
+    event.waitUntil(fetchAndStore(cache, request).catch(() => {}));
+  }
+  return hit;
+}
+
 self.addEventListener("fetch", (event) => {
   if (isCacheableMedia(event.request)) {
-    event.respondWith(cacheFirstMedia(event.request));
+    event.respondWith(cachedMedia(event));
     return;
   }
   if (event.request.mode !== "navigate") return;

@@ -9,8 +9,12 @@ import { action, internalMutation, internalQuery, mutation, query, type Mutation
 import { currentClient } from "./clients/currentClient";
 
 export const RESET_CODE_TTL_MS = 15 * 60_000;
-const PUSH_REQUEST_COOLDOWN_MS = 60_000;
+const DAY_MS = 24 * 3_600_000;
 const MAX_RESET_ATTEMPTS = 5;
+// Wrong codes of any kind, per account, before code resets pause for an hour. Covers the recovery kit's
+// codes too, which aren't tied to a request and would otherwise allow unlimited guesses.
+const MAX_FAILED_RESETS = 10;
+const FAILED_RESET_WINDOW_MS = 60 * 60_000;
 const RECOVERY_CODE_COUNT = 6;
 const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -40,12 +44,12 @@ function generateBackupCode() {
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 
-/** Shared helper for admin, owner->staff, and push OTP code issuance. Stores only a SHA-256 hash. */
+/** Shared helper for admin and owner->staff code issuance. Stores only a SHA-256 hash. */
 export async function createResetCodeForUser(
   ctx: MutationCtx,
   args: {
     userId: Id<"users">;
-    source: "push" | "admin" | "owner";
+    source: "admin" | "owner";
     issuedBy?: Id<"users">;
   },
 ) {
@@ -54,7 +58,10 @@ export async function createResetCodeForUser(
     .withIndex("by_user", (q) => q.eq("userId", args.userId))
     .collect();
   for (const row of existing) {
-    if (row.source === args.source && row.usedAt === undefined) {
+    // Kept for a day after they expire, then they go.
+    if (row.expiresAt < now - DAY_MS) {
+      await ctx.db.delete("passwordResetCodes", row._id);
+    } else if (row.source === args.source && row.usedAt === undefined) {
       await ctx.db.patch("passwordResetCodes", row._id, { usedAt: now });
     }
   }
@@ -71,6 +78,26 @@ export async function createResetCodeForUser(
   });
   return { code, expiresAt };
 }
+
+// Codes emailed to one address in a day: to confirm it and to reset its password. Each new code
+// replaces the last one, so there's no gap enforced here (a refused send would leave none that works);
+// the screens make people wait a minute before asking again.
+const AUTH_EMAILS_PER_DAY = 8;
+
+/** Records a code email before it's sent, refusing it past the daily limit. */
+export const noteAuthEmail = internalMutation({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    const now = Date.now();
+    const sent = await ctx.db.query("resetEmails").withIndex("by_email", (q) => q.eq("email", email)).collect();
+    for (const row of sent) if (now - row._creationTime >= DAY_MS) await ctx.db.delete("resetEmails", row._id);
+    if (sent.filter((row) => now - row._creationTime < DAY_MS).length >= AUTH_EMAILS_PER_DAY) {
+      throw new ConvexError("Ya te enviamos varios códigos hoy. Usa el último que te llegó o intenta mañana.");
+    }
+    await ctx.db.insert("resetEmails", { email });
+    return null;
+  },
+});
 
 export const viewerEmail = internalQuery({
   args: { userId: v.id("users") },
@@ -209,65 +236,21 @@ export const generateRecoveryCodes = mutation({
   },
 });
 
-/**
- * Sends a 6-digit password reset code via Web Push to a client's registered device(s).
- * Requires the client to have push notifications enabled on their phone.
- */
-export const requestPushResetCode = mutation({
-  args: { email: v.string() },
-  handler: async (ctx, { email: rawEmail }) => {
-    const email = rawEmail.trim().toLowerCase();
-    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new ConvexError("Escribe un correo electrónico válido.");
-    }
-    const user = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).first();
-    if (!user || user.account.role !== "client") {
-      return { sent: false as const, reason: "no-push" as const };
-    }
-    const devices = await ctx.db.query("pushSubscriptions")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .take(10);
-    if (devices.length === 0) {
-      return { sent: false as const, reason: "no-push" as const };
-    }
-    if (!process.env.VAPID_PRIVATE_KEY) {
-      return { sent: false as const, reason: "unavailable" as const };
-    }
-
-    const now = Date.now();
-    const recent = await ctx.db.query("passwordResetCodes")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .collect();
-    const tooSoon = recent.some(
-      (row) => row.source === "push" && row.usedAt === undefined && now - row._creationTime < PUSH_REQUEST_COOLDOWN_MS,
-    );
-    if (tooSoon) {
-      throw new ConvexError("Espera un minuto antes de pedir otro código.");
-    }
-
-    const { code } = await createResetCodeForUser(ctx, { userId: user._id, source: "push" });
-    for (const device of devices) {
-      await ctx.scheduler.runAfter(0, internal.pushSender.deliver, {
-        subscriptionId: device._id,
-        message: {
-          title: "Maat · Recuperar contraseña",
-          body: `Tu código de recuperación es ${code}. Vence en 15 minutos.`,
-          url: "/clientes?tab=login",
-          tag: "maat-password-reset",
-        },
-        ttlSeconds: 900,
-      });
-    }
-    return { sent: true as const, devices: devices.length };
-  },
-});
-
 export const consumeResetCode = internalMutation({
   args: { email: v.string(), codeHash: v.string() },
-  handler: async (ctx, { email, codeHash }): Promise<{ ok: true; userId: Id<"users"> } | { ok: false }> => {
+  handler: async (ctx, { email, codeHash }): Promise<{ ok: true; userId: Id<"users"> } | { ok: false; locked?: true }> => {
     const user = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).first();
     if (!user) return { ok: false };
     const now = Date.now();
+    const failures = await ctx.db.query("passwordResetFailures")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .unique();
+    const recentFailures = failures && now - failures.since < FAILED_RESET_WINDOW_MS ? failures.count : 0;
+    if (recentFailures >= MAX_FAILED_RESETS) return { ok: false, locked: true };
+    const succeed = async () => {
+      if (failures) await ctx.db.delete("passwordResetFailures", failures._id);
+      return { ok: true as const, userId: user._id };
+    };
 
     // 1. Check active short-lived reset codes (push, admin, owner->staff).
     const resetRows = await ctx.db.query("passwordResetCodes")
@@ -279,7 +262,7 @@ export const consumeResetCode = internalMutation({
     const matchedReset = activeResetRows.find((row) => row.codeHash === codeHash);
     if (matchedReset) {
       await ctx.db.patch("passwordResetCodes", matchedReset._id, { usedAt: now });
-      return { ok: true, userId: user._id };
+      return await succeed();
     }
 
     // 2. Check unused backup recovery codes (from the user's recovery PDF).
@@ -289,12 +272,19 @@ export const consumeResetCode = internalMutation({
     const matchedBackup = backupRows.find((row) => row.usedAt === undefined && row.codeHash === codeHash);
     if (matchedBackup) {
       await ctx.db.patch("recoveryCodes", matchedBackup._id, { usedAt: now });
-      return { ok: true, userId: user._id };
+      return await succeed();
     }
 
     // Failed attempt: increment attempt counter on active short-lived reset codes to prevent brute force.
     for (const row of activeResetRows) {
       await ctx.db.patch("passwordResetCodes", row._id, { attempts: row.attempts + 1 });
+    }
+    if (failures && recentFailures > 0) {
+      await ctx.db.patch("passwordResetFailures", failures._id, { count: recentFailures + 1 });
+    } else if (failures) {
+      await ctx.db.patch("passwordResetFailures", failures._id, { count: 1, since: now });
+    } else {
+      await ctx.db.insert("passwordResetFailures", { userId: user._id, count: 1, since: now });
     }
     return { ok: false };
   },
@@ -328,7 +318,9 @@ export const resetPasswordWithCode = action({
     const codeHash = await sha256Hex(normalized);
     const result = await ctx.runMutation(internal.account.consumeResetCode, { email, codeHash });
     if (!result.ok) {
-      throw new ConvexError("El código es incorrecto, ya fue usado o venció.");
+      throw new ConvexError(result.locked
+        ? "Se intentaron demasiados códigos incorrectos para esta cuenta. Espera una hora e intenta de nuevo."
+        : "El código es incorrecto, ya fue usado o venció.");
     }
 
     await modifyAccountCredentials(ctx, {

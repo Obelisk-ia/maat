@@ -14,6 +14,7 @@ import { dayKey, daysBetween, hourOf, timeAt } from "../../lib/stamp-day";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { mutation, query, type QueryCtx } from "../_generated/server";
+import { locationOf } from "../customerLocations";
 import { cardOf, isOrganizationActive } from "../organizations";
 import { audience, reminderRule } from "../reminderModel";
 import { batchSize, dailyLimitsOff, daysAway, devicesFor } from "../reminderSend";
@@ -32,6 +33,15 @@ async function ownedBusiness(ctx: QueryCtx) {
     throw new ConvexError("Tu cuenta de negocio está desactivada.");
   }
   return { userId: user._id, organization };
+}
+
+/**
+ * The viewer's Mexico City day. Queries take the day rather than the time: the same argument all day
+ * lets Convex reuse its cached answer, which a value that changes every minute never could.
+ */
+const day = v.string();
+function checkDay(today: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today))) throw new ConvexError("Fecha no válida.");
 }
 
 const planOf = (ctx: QueryCtx, organizationId: Id<"organizations">) =>
@@ -58,10 +68,11 @@ function tally(entries: Doc<"notificationLog">[]) {
 /** The owner's notification page: reminders, one-time messages and how they went. */
 export const overview = query({
   args: {
-    // The viewer sends the time, so "today" moves on while the page stays open.
-    now: v.number(),
+    // The viewer sends the day, so "today" moves on while the page stays open.
+    today: day,
   },
-  handler: async (ctx, { now }) => {
+  handler: async (ctx, { today }) => {
+    checkDay(today);
     const { organization } = await ownedBusiness(ctx);
     const plan = await planOf(ctx, organization._id);
     const card = cardOf(organization);
@@ -73,16 +84,16 @@ export const overview = query({
     const activeRadius = organization.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters;
     for (const membership of followed) {
       if ((await devicesFor(ctx, membership)).length) reachable++;
-      const customer = await ctx.db.get("users", membership.clientId);
-      if (customer?.lastLocation) {
+      const location = await locationOf(ctx, membership.clientId);
+      if (location) {
         sharedLocation++;
-        if (organization.location && distanceMeters(organization.location, customer.lastLocation) <= activeRadius) {
+        if (organization.location && distanceMeters(organization.location, location) <= activeRadius) {
           nearbyNow++;
         }
       }
     }
 
-    const since = now - statsDays * 86_400_000;
+    const since = timeAt(today, 0) - statsDays * 86_400_000;
     const recent = await ctx.db.query("notificationLog")
       .withIndex("by_organization", (q) => q.eq("organizationId", organization._id).gte("_creationTime", since))
       .order("desc")
@@ -106,7 +117,7 @@ export const overview = query({
         ...rule, stats: tally(recent.filter((entry) => entry.ruleId === rule.id)),
       })),
       // Whether today's reminders already went, or the hour passed when they were saved.
-      doneForToday: plan?.lastRunDay === dayKey(now),
+      doneForToday: plan?.lastRunDay === today,
       reach: { customers: followed.length, reachable, partial },
       campaigns: await Promise.all(campaigns.map(async (campaign) => ({
         id: campaign._id,
@@ -130,22 +141,21 @@ export const preview = query({
     audience,
     // For a reminder: the days without a visit it waits for.
     reminderDays: v.optional(v.number()),
-    now: v.number(),
+    today: day,
   },
-  handler: async (ctx, { audience, reminderDays, now }) => {
+  handler: async (ctx, { audience, reminderDays, today }) => {
+    checkDay(today);
     const { organization } = await ownedBusiness(ctx);
     const card = cardOf(organization);
     const { followed, partial } = await followedCards(ctx, organization._id);
-    const today = dayKey(now);
     const nearbyRadius = audience.radiusMeters ?? organization.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters;
     let matched = 0;
     let reachable = 0;
     for (const membership of followed) {
       if (audience.type === "nearby") {
         if (!organization.location) continue;
-        const customer = await ctx.db.get("users", membership.clientId);
-        if (!customer?.lastLocation) continue;
-        if (distanceMeters(organization.location, customer.lastLocation) > nearbyRadius) continue;
+        const location = await locationOf(ctx, membership.clientId);
+        if (!location || distanceMeters(organization.location, location) > nearbyRadius) continue;
       } else {
         const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
         const away = daysAway(membership, today);

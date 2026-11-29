@@ -1,12 +1,5 @@
 import sharp from "sharp";
-import { cardImageLimit, cardImageTypes, sourceImageLimit, type CardImageSlot } from "./business-card";
-
-const dimensions = {
-  logo: { width: 512, height: 512 },
-  background: { width: 1440, height: 1800 },
-  stampLogo: { width: 256, height: 256 },
-  cover: { width: 1440, height: 960 },
-};
+import { cardImageLimit, cardImageSizes, cardImageTypes, sourceImageLimit, type CardImageSlot } from "./business-card";
 
 export async function compressCardImage(file: File, slot: CardImageSlot): Promise<ArrayBuffer> {
   if (!file.size || file.size > sourceImageLimit || !cardImageTypes.includes(file.type)) {
@@ -18,7 +11,7 @@ export async function compressCardImage(file: File, slot: CardImageSlot): Promis
     const { format } = await image.metadata();
     if (!format || !["png", "jpeg", "webp"].includes(format)) throw new Error("Unsupported image format");
 
-    const { width, height } = dimensions[slot];
+    const { width, height } = cardImageSizes[slot];
     for (const scale of [1, 0.75, 0.55, 0.35]) {
       const resized = image.clone().rotate().resize({
         width: Math.round(width * scale),

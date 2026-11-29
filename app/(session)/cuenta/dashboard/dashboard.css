@@ -1,5 +1,7 @@
 .dashboard-heading { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .dashboard-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.dashboard-refresh { display: flex; align-items: center; gap: 4px; margin: 0; color: #4f4a43; font-size: 12px; }
+.dashboard-refresh svg { width: 14px; height: 14px; }
 .dashboard-pills { display: flex; flex-wrap: wrap; gap: 2px; width: fit-content; max-width: 100%; padding: 3px; border: 1px solid rgb(31 30 28 / 12%); border-radius: 22px; background: rgb(247 243 234 / 70%); }
 .dashboard-pills > button { border-radius: 99px; font-weight: 700; }
 .dashboard-pills > button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground); }

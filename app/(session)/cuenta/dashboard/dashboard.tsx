@@ -1,6 +1,7 @@
 "use client";
 
-import { useConvexAuth, useQuery } from "convex/react";
+import { useConvexAuth } from "convex/react";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/convex/_generated/api";
@@ -9,7 +10,10 @@ import { dayKey } from "@/lib/stamp-day";
 import { Customers } from "./customers";
 import { Deliveries } from "./deliveries";
 import { Overview } from "./overview";
+import { useRefresh, useSnapshot } from "./use-snapshot";
 import "./dashboard.css";
+
+const time = new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", hour: "numeric", minute: "2-digit" });
 
 const tabs = {
   overview: { label: "Resumen", title: "Tus números, claros", summary: "Quién llega, quién regresa y qué premios alcanza." },
@@ -33,7 +37,9 @@ export function Dashboard({ onEditCard }: { onEditCard: () => void }) {
   const today = useToday();
   const [tab, setTab] = useState<Tab>("overview");
   const [period, setPeriod] = useState<DashboardPeriod>("30d");
-  const data = useQuery(api.owners.dashboard.overview, isAuthenticated ? { period, today } : "skip");
+  // Fetched, not live: see useSnapshot. Every tab refreshes together.
+  const { version, at, refresh } = useRefresh();
+  const data = useSnapshot(api.owners.dashboard.overview, isAuthenticated && tab === "overview" ? { period, today } : "skip", version);
   // While another period loads, the previous numbers stay in place, dimmed.
   const [lastData, setLastData] = useState(data);
   if (data && data !== lastData) setLastData(data);
@@ -65,10 +71,17 @@ export function Dashboard({ onEditCard }: { onEditCard: () => void }) {
               ))}
             </div>
           )}
+          <p className="dashboard-refresh" role="status">
+            Actualizado a las {time.format(at)}
+            <Button type="button" variant="ghost" size="sm" onClick={refresh}>
+              <RefreshCw aria-hidden="true" /> Actualizar
+            </Button>
+          </p>
         </div>
       </div>
 
-      {tab === "customers" ? <Customers today={today} /> : tab === "deliveries" ? <Deliveries today={today} /> : !shown ? (
+      {tab === "customers" ? <Customers today={today} version={version} />
+        : tab === "deliveries" ? <Deliveries today={today} version={version} /> : !shown ? (
         <p className="dashboard-loading" role="status">Cargando tus números…</p>
       ) : (
         <div className="dashboard-body" data-stale={!data}>

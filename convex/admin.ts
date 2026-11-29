@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { createResetCodeForUser } from "./account";
+import { totalsOf } from "./organizationTotals";
 import { isOrganizationActive } from "./organizations";
 
 const BILLING_CYCLE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -66,7 +67,11 @@ export const createAdmin = internalAction({
   },
 });
 
-/** Lists every business with its owner, active status, staff count and active customer count. */
+/**
+ * Lists every business with its owner, active status, staff count and active customer count.
+ * Customers come from the running totals: reading every card here would rerun this list on every
+ * stamp anywhere, and outgrow what one query may read.
+ */
 export const listOrganizations = query({
   args: {},
   handler: async (ctx) => {
@@ -78,10 +83,7 @@ export const listOrganizations = query({
         .collect();
       const owner = members.find((member) => member.account.role === "owner") ?? null;
       const staffCount = members.filter((member) => member.account.role === "staff").length;
-      const memberships = await ctx.db.query("memberships")
-        .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-        .collect();
-      const customerCount = memberships.filter((membership) => membership.leftAt === undefined).length;
+      const customerCount = (await totalsOf(ctx, organization._id))?.customers ?? 0;
       return {
         organizationId: organization._id,
         businessName: organization.name,

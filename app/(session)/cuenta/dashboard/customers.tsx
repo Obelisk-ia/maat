@@ -1,6 +1,6 @@
 "use client";
 
-import { useConvexAuth, useQuery } from "convex/react";
+import { useConvexAuth } from "convex/react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,15 +9,16 @@ import { cardProgress } from "@/lib/card-progress";
 import { formatMemberCode } from "@/lib/member-code";
 import { dayKey } from "@/lib/stamp-day";
 import { joinedText, lastVisitText, number } from "./format";
+import { useSnapshot } from "./use-snapshot";
 
 const filters = { all: "Todos", prize: "Con premio listo", returned: "Han regresado", new: "Nuevos hoy" } as const;
 type Filter = keyof typeof filters;
 
 const searchable = (text: string) => text.normalize("NFD").replace(/[\p{Diacritic}\s-]/gu, "").toLowerCase();
 
-export function Customers({ today }: { today: string }) {
+export function Customers({ today, version }: { today: string; version: number }) {
   const { isAuthenticated } = useConvexAuth();
-  const data = useQuery(api.owners.dashboard.customers, isAuthenticated ? {} : "skip");
+  const data = useSnapshot(api.owners.dashboard.customers, isAuthenticated ? {} : "skip", version);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
 

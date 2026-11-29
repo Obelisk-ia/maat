@@ -239,7 +239,7 @@ export function usePush() {
       }, "No pudimos enviar el aviso de prueba. Intenta de nuevo.");
     },
 
-    /** Before signing out: pauses normal alerts while keeping the trusted device reachable for password reset OTP. */
+    /** Before signing out: this device stops getting the customer's notifications until they sign in again. */
     forgetDevice: async () => {
       // Not a choice to switch them off: signing in again turns them back on.
       connectedAlone.current = true;

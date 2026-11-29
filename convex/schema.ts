@@ -16,7 +16,8 @@ export default defineSchema({
       v.object({ role: v.literal("client"), phone: v.string() }),
       v.object({ role: v.literal("admin") }),
     ),
-    // Last location voluntarily shared by a customer for proximity alerts & nearby campaigns.
+    // Legacy: locations now live in customerLocations. Emptied by migrations:moveCustomerLocations;
+    // remove once that has run on every deployment.
     lastLocation: v.optional(v.object({
       lat: v.number(),
       lng: v.number(),
@@ -126,6 +127,13 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_membership", ["membershipId"]),
+  // The last location a customer chose to share, for proximity alerts and nearby campaigns.
+  customerLocations: defineTable({
+    userId: v.id("users"),
+    lat: v.number(),
+    lng: v.number(),
+    updatedAt: v.number(),
+  }).index("by_user", ["userId"]),
   // A business's automatic reminders.
   reminderPlans: defineTable({
     organizationId: v.id("organizations"),
@@ -183,6 +191,12 @@ export default defineSchema({
     // Prizes delivered. Missing on days saved before redemption existed.
     rewards: v.optional(v.number()),
   }).index("by_organization_and_day", ["organizationId", "day"]),
+  // Running totals per business. Built for older businesses by migrations:backfillOrganizationTotals.
+  organizationTotals: defineTable({
+    organizationId: v.id("organizations"),
+    // Customers following the business.
+    customers: v.number(),
+  }).index("by_organization", ["organizationId"]),
   // Admin-only history of confirmed monthly payments per business.
   organizationPayments: defineTable({
     organizationId: v.id("organizations"),
@@ -191,7 +205,8 @@ export default defineSchema({
     nextDueAt: v.number(),
     note: v.optional(v.string()),
   }).index("by_organization", ["organizationId"]),
-  // Short-lived (15 min) hashed one-time password reset codes (push OTP, admin, or owner->staff).
+  // Short-lived (15 min) hashed one-time password reset codes (admin, or owner->staff). "push" is from
+  // the push reset that was removed; such rows expire and are cleaned up.
   passwordResetCodes: defineTable({
     userId: v.id("users"),
     codeHash: v.string(),
@@ -201,6 +216,17 @@ export default defineSchema({
     attempts: v.number(),
     usedAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
+  // Wrong reset codes tried for an account, any kind. Too many in an hour and code resets stop for a while.
+  passwordResetFailures: defineTable({
+    userId: v.id("users"),
+    count: v.number(),
+    // When this run of failures began.
+    since: v.number(),
+  }).index("by_user", ["userId"]),
+  // Codes emailed to an address (to confirm it or reset its password), to limit how many each one gets.
+  resetEmails: defineTable({
+    email: v.string(),
+  }).index("by_email", ["email"]),
   // Single-use hashed backup recovery codes (6 per user) exported in their recovery PDF.
   recoveryCodes: defineTable({
     userId: v.id("users"),
