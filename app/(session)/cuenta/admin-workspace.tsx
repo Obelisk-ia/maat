@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import {
@@ -307,7 +307,9 @@ function AdminResetCodeDialog({
 }
 
 export function AdminWorkspace({ user }: { user: AdminUser }) {
-  const organizations = useQuery(api.admin.listOrganizations);
+  const { isAuthenticated } = useConvexAuth();
+  // Skipped while signed out (as when signing out), when the query would throw.
+  const organizations = useQuery(api.admin.listOrganizations, isAuthenticated ? {} : "skip");
   const setOrganizationActive = useMutation(api.admin.setOrganizationActive);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");

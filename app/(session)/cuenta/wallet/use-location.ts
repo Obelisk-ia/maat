@@ -16,7 +16,10 @@ export type CustomerLocation = {
 };
 
 const STORAGE_KEY = "maat:location:v1";
-const REPORT_INTERVAL_MS = 2 * 60_000;
+// Each report writes the customer's account and checks every business they follow, so they're
+// spaced out: never closer than a minute, then after moving MOVE_THRESHOLD_METERS or every 10 minutes.
+const MIN_REPORT_INTERVAL_MS = 60_000;
+const REPORT_INTERVAL_MS = 10 * 60_000;
 const MOVE_THRESHOLD_METERS = 50;
 
 function readPref(): "on" | "off" | null {
@@ -50,13 +53,11 @@ export function useLocation(): CustomerLocation {
     if (!isAuthenticated) return;
     const now = Date.now();
     const prev = lastReported.current;
-    if (
-      !force &&
-      prev &&
-      now - prev.at < REPORT_INTERVAL_MS &&
-      distanceMeters(prev.coords, coords) < MOVE_THRESHOLD_METERS
-    ) {
-      return;
+    if (!force && prev) {
+      const elapsed = now - prev.at;
+      // Walking or driving fires a position every few seconds; moving alone isn't enough.
+      if (elapsed < MIN_REPORT_INTERVAL_MS) return;
+      if (elapsed < REPORT_INTERVAL_MS && distanceMeters(prev.coords, coords) < MOVE_THRESHOLD_METERS) return;
     }
     lastReported.current = { coords, at: now };
     try {

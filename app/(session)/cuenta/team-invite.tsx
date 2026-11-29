@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery } from "convex/react";
+import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { Copy, KeyRound, RefreshCw } from "lucide-react";
 import { useState } from "react";
@@ -13,7 +13,9 @@ import type { Id } from "@/convex/_generated/dataModel";
 import { rotateAccountInvite } from "./actions";
 
 export function TeamInvite({ inviteCode }: { inviteCode: string }) {
-  const staff = useQuery(api.owners.settings.listTeamStaff);
+  const { isAuthenticated } = useConvexAuth();
+  // Skipped while signed out (as when signing out), when the query would throw.
+  const staff = useQuery(api.owners.settings.listTeamStaff, isAuthenticated ? {} : "skip");
   const issueStaffCode = useMutation(api.owners.settings.issueStaffResetCode);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);

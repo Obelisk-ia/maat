@@ -137,24 +137,13 @@ export async function downloadRecoveryKitPdf(info: RecoveryKitInfo): Promise<voi
   ctx.font = "800 32px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
   ctx.fillText("Otras formas de recuperar tu contraseña", 84, methodsTop);
 
-  const methods: string[] = [];
-  if (info.role === "client") {
-    methods.push(
-      "1. Notificación push en tu teléfono: Si tienes los avisos de Maat activados en tu dispositivo, elige «Por notificación push» en «¿Olvidaste tu contraseña?» y te enviaremos un código de 6 dígitos al instante.",
-      "2. Código de respaldo (este PDF): Usa cualquiera de los 6 códigos de arriba. Cada código funciona una sola vez y puedes generar un nuevo juego cuando quieras desde Cuenta -> Seguridad.",
-      "3. Código de administrador: Si cambiaste de teléfono y no tienes tus códigos de respaldo, un administrador de Maat puede generarte un código temporal de 15 minutos.",
-    );
-  } else if (info.role === "staff") {
-    methods.push(
-      "1. Código de respaldo (este PDF): Usa cualquiera de los 6 códigos de arriba en «¿Olvidaste tu contraseña?» -> «Tengo un código».",
-      "2. Código del dueño de tu negocio: El dueño puede generarte un código temporal de 6 dígitos (válido por 15 minutos) desde la sección Equipo.",
-      "3. Código de administrador: Un administrador de Maat también puede emitirte un código temporal de recuperación.",
-    );
+  const email = "1. Código por correo: En «¿Olvidaste tu contraseña?» -> «Correo», escribe tu correo y te enviaremos un código de 8 dígitos (válido por 15 minutos).";
+  const backup = "2. Código de respaldo (este PDF): Usa cualquiera de los 6 códigos de arriba en «¿Olvidaste tu contraseña?» -> «Tengo un código». Cada uno funciona una sola vez.";
+  const methods: string[] = [email, backup];
+  if (info.role === "staff") {
+    methods.push("3. Código del dueño o de un administrador: Pueden generarte un código temporal de 6 dígitos (válido por 15 minutos); el dueño lo hace desde la sección Equipo.");
   } else {
-    methods.push(
-      "1. Código de respaldo (este PDF): Usa cualquiera de los 6 códigos de arriba en «¿Olvidaste tu contraseña?» -> «Tengo un código».",
-      "2. Código de administrador: Un administrador de Maat puede generarte un código temporal de 6 dígitos (válido por 15 minutos) para restablecer tu acceso.",
-    );
+    methods.push("3. Código de administrador: Si ya no tienes acceso a tu correo ni a estos códigos, un administrador de Maat puede generarte un código temporal de 15 minutos.");
   }
 
   let cursorY = methodsTop + 50;

@@ -10,6 +10,7 @@ import {
 import { dayKey, hourOf } from "../lib/stamp-day";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
+import { locationOf } from "./customerLocations";
 import { cardOf, isOrganizationActive } from "./organizations";
 import { batchSize, daysAway, devicesFor, recentLog, sendToCard } from "./reminderSend";
 
@@ -100,8 +101,8 @@ export const runCampaign = internalMutation({
       const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
       const customer = await ctx.db.get("users", membership.clientId);
       if (target.type === "nearby") {
-        if (!organization.location || !customer?.lastLocation) continue;
-        if (distanceMeters(organization.location, customer.lastLocation) > nearbyRadius) continue;
+        const location = organization.location && await locationOf(ctx, membership.clientId);
+        if (!organization.location || !location || distanceMeters(organization.location, location) > nearbyRadius) continue;
       } else if (!inAudience(target, progress, daysAway(membership, today))) {
         continue;
       }

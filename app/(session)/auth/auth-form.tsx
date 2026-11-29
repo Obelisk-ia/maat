@@ -1,7 +1,7 @@
 "use client";
 
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useAction, useConvexAuth, useMutation } from "convex/react";
+import { useAction, useConvexAuth } from "convex/react";
 import { ConvexError } from "convex/values";
 import Link from "next/link";
 import { useEffect, useState, type ComponentProps, type FormEvent } from "react";
@@ -12,7 +12,9 @@ import { AuthShell } from "../auth-shell";
 
 type Role = "owner" | "staff" | "client";
 type Mode = "login" | "signup";
-type ResetView = "none" | "push-request" | "code-reset";
+type ResetView = "none" | "email-request" | "email-code" | "code-reset" | "verify-email";
+// Asking for another code too soon would replace the one on its way.
+const resendWaitMs = 60_000;
 
 function Field({ label, name, hint, ...props }: ComponentProps<"input"> & {
   label: string;
@@ -41,7 +43,12 @@ function authError(error: unknown, mode: Mode, resetView: ResetView = "none") {
     }
     if (/TooManyFailedAttempts/.test(error.message)) return "Demasiados intentos. Intenta más tarde.";
   }
-  if (resetView === "push-request") return "No pudimos enviar el código de recuperación. Intenta de nuevo.";
+  if ((resetView === "email-code" || resetView === "verify-email") && error instanceof Error &&
+      /Invalid code|InvalidAccountId|Could not verify code/.test(error.message)) {
+    return "El código es incorrecto o ya venció. Revisa el último correo o pide otro.";
+  }
+  if (resetView === "email-request") return "No pudimos enviar el código de recuperación. Intenta de nuevo.";
+  if (resetView === "verify-email") return "No pudimos confirmar tu correo. Intenta de nuevo.";
   if (resetView === "code-reset") return "No pudimos restablecer la contraseña. Revisa tu código e intenta de nuevo.";
   return mode === "signup"
     ? "No pudimos crear la cuenta. Intenta de nuevo."
@@ -56,7 +63,6 @@ export function AuthForm({ mode, initialRole, businessId }: {
 }) {
   const { signIn } = useAuthActions();
   const { isAuthenticated, isLoading } = useConvexAuth();
-  const requestPushReset = useMutation(api.account.requestPushResetCode);
   const resetWithCode = useAction(api.account.resetPasswordWithCode);
   const [role, setRole] = useState<Role>(initialRole);
   const [error, setError] = useState("");
@@ -65,8 +71,29 @@ export function AuthForm({ mode, initialRole, businessId }: {
   const [phone, setPhone] = useState("");
   const [resetView, setResetView] = useState<ResetView>("none");
   const [resetEmail, setResetEmail] = useState("");
+  // When the last code email was asked for, to hold off another for a minute.
+  const [codeSentAt, setCodeSentAt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const resendIn = Math.max(0, Math.ceil((codeSentAt + resendWaitMs - now) / 1000));
   const signup = mode === "signup";
   const client = role === "client";
+
+  useEffect(() => {
+    if (!codeSentAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [codeSentAt]);
+
+  /** A new account, or one that never confirmed its email: a code went to the address. */
+  function askForEmailCode(email: string) {
+    setResetEmail(email);
+    setCodeSentAt(Date.now());
+    setNow(Date.now());
+    setError("");
+    setInfo(`Te enviamos un código de 8 dígitos a ${email}. Escríbelo para confirmar tu correo; revisa también la carpeta de spam.`);
+    setResetView("verify-email");
+    setPending(false);
+  }
 
   useEffect(() => {
     if (isAuthenticated) window.location.replace(businessId ? `/cuenta?negocio=${businessId}` : "/cuenta");
@@ -88,38 +115,97 @@ export function AuthForm({ mode, initialRole, businessId }: {
 
     try {
       const { signingIn } = await signIn("password", data);
-      if (!signingIn) {
-        setError("El acceso no se completó. Intenta de nuevo.");
-        setPending(false);
-      }
+      // The email isn't confirmed yet: a code is on its way.
+      if (!signingIn) askForEmailCode(String(data.get("email") ?? "").trim().toLowerCase());
     } catch (err) {
       setError(authError(err, mode));
       setPending(false);
     }
   }
 
-  async function submitPushResetRequest(event: FormEvent<HTMLFormElement>) {
+  async function submitEmailConfirmation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const code = String(new FormData(event.currentTarget).get("code") ?? "").replace(/\D/g, "");
+    setError("");
+    setPending(true);
+    try {
+      const { signingIn } = await signIn("password", { flow: "email-verification", email: resetEmail, code });
+      if (!signingIn) {
+        setError("No pudimos confirmar tu correo. Intenta de nuevo.");
+        setPending(false);
+      }
+    } catch (err) {
+      setError(authError(err, mode, "verify-email"));
+      setPending(false);
+    }
+  }
+
+  async function resendConfirmation() {
+    if (pending || resendIn > 0) return;
+    setError("");
+    setPending(true);
+    try {
+      await signIn("password", { flow: "email-verification", email: resetEmail });
+      askForEmailCode(resetEmail);
+    } catch (err) {
+      setError(authError(err, mode, "verify-email"));
+      setPending(false);
+    }
+  }
+
+  /** Emails a code. The answer is the same whether or not the address has an account. */
+  async function submitEmailResetRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const email = String(new FormData(event.currentTarget).get("email") ?? "").trim().toLowerCase();
+    setError("");
+    setInfo("");
+    if (email === resetEmail && resendIn > 0) {
+      setError(`Ya te enviamos un código. Puedes pedir otro en ${resendIn} s.`);
+      return;
+    }
+    setPending(true);
+    try {
+      await signIn("password", { flow: "reset", email });
+    } catch (err) {
+      // An address without an account gets the same answer, so nobody can find out who has one here.
+      if (!(err instanceof Error && /InvalidAccountId/.test(err.message))) {
+        setError(authError(err, mode, "email-request"));
+        setPending(false);
+        return;
+      }
+    }
+    setResetEmail(email);
+    setCodeSentAt(Date.now());
+    setNow(Date.now());
+    setInfo("Si hay una cuenta con ese correo, te enviamos un código de 8 dígitos. Vence en 15 minutos; revisa también la carpeta de spam.");
+    setResetView("email-code");
+    setPending(false);
+  }
+
+  async function submitEmailCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
     const data = new FormData(event.currentTarget);
-    const email = String(data.get("email") ?? "").trim().toLowerCase();
+    const email = String(data.get("email") ?? resetEmail).trim().toLowerCase();
+    const code = String(data.get("code") ?? "").replace(/\D/g, "");
+    const newPassword = String(data.get("newPassword") ?? "");
     setError("");
-    setInfo("");
+    if (newPassword !== String(data.get("confirmPassword") ?? "")) {
+      setError("Las contraseñas nuevas no coinciden.");
+      return;
+    }
     setPending(true);
     try {
-      const result = await requestPushReset({ email });
-      setResetEmail(email);
-      if (result.sent) {
-        setInfo("Enviamos un código de 6 dígitos como notificación push a tu teléfono. Vence en 15 minutos.");
-        setResetView("code-reset");
-      } else if (result.reason === "unavailable") {
-        setError("Las notificaciones push no están configuradas en este servidor. Usa un código de respaldo (PDF) o pide un código al administrador.");
-      } else {
-        setError("No encontramos avisos push activados para ese correo. Para usar esta opción necesitas tener los avisos activados en tu teléfono, o usa «Tengo un código» (código de respaldo PDF o código de administrador).");
+      // Checks the code, changes the password and signs in, all in one step.
+      const { signingIn } = await signIn("password", { flow: "reset-verification", email, code, newPassword });
+      if (!signingIn) {
+        setError("El acceso no se completó. Inicia sesión con tu nueva contraseña.");
+        setPending(false);
       }
     } catch (err) {
-      setError(authError(err, mode, "push-request"));
-    } finally {
+      setError(authError(err, mode, "email-code"));
       setPending(false);
     }
   }
@@ -148,10 +234,8 @@ export function AuthForm({ mode, initialRole, businessId }: {
         email,
         password: newPassword,
       });
-      if (!signingIn) {
-        setResetView("none");
-        setPending(false);
-      }
+      // Changed, but the email was never confirmed: a code is on its way.
+      if (!signingIn) askForEmailCode(email);
     } catch (err) {
       setError(authError(err, mode, "code-reset"));
       setPending(false);
@@ -166,15 +250,14 @@ export function AuthForm({ mode, initialRole, businessId }: {
   const resetForm = (
     <>
       {client ? <h2 className="auth-title">Recuperar contraseña</h2> : <h1 className="auth-title">Recuperar contraseña</h1>}
-      {client && (
-        <nav className="tab-bar" aria-label="Método de recuperación">
+      <nav className="tab-bar" aria-label="Método de recuperación">
           <button
             type="button"
             className="tab-btn"
-            aria-current={resetView === "push-request" ? "page" : undefined}
-            onClick={() => { setResetView("push-request"); setError(""); setInfo(""); }}
+            aria-current={resetView === "email-request" || resetView === "email-code" ? "page" : undefined}
+            onClick={() => { setResetView("email-request"); setError(""); setInfo(""); }}
           >
-            Notificación push
+            Correo
           </button>
           <button
             type="button"
@@ -184,28 +267,53 @@ export function AuthForm({ mode, initialRole, businessId }: {
           >
             Tengo un código
           </button>
-        </nav>
-      )}
+      </nav>
 
-      {resetView === "push-request" ? (
+      {resetView === "email-request" ? (
         <>
           <p className="field-hint" style={{ marginBottom: 16 }}>
-            Te enviaremos un código de 6 dígitos por notificación push al teléfono donde tienes Maat. Necesitas haber activado los avisos previamente.
+            Te enviaremos un código de 8 dígitos al correo de tu cuenta.
           </p>
-          <form onSubmit={submitPushResetRequest} aria-busy={pending}>
+          <form onSubmit={submitEmailResetRequest} aria-busy={pending}>
             <Field name="email" label="Correo electrónico" type="email" autoComplete="username"
               defaultValue={resetEmail} placeholder="sofia@ejemplo.mx" maxLength={254} />
             {error && <p className="field-error" role="alert">{error}</p>}
             <button type="submit" className="btn-submit" disabled={pending || isLoading}>
-              {pending ? "Enviando código…" : "Enviar código a mi teléfono"}
+              {pending ? "Enviando código…" : "Enviar código a mi correo"}
             </button>
           </form>
+        </>
+      ) : resetView === "email-code" ? (
+        <>
+          <p className="field-hint" style={{ marginBottom: 16 }}>{info || "Escribe el código que te enviamos por correo."}</p>
+          <form onSubmit={submitEmailCode} aria-busy={pending || isAuthenticated}>
+            <Field name="email" label="Correo electrónico" type="email" autoComplete="username"
+              defaultValue={resetEmail} placeholder="sofia@ejemplo.mx" maxLength={254} />
+            <Field name="code" label="Código del correo" type="text" inputMode="numeric" autoComplete="one-time-code"
+              spellCheck={false} placeholder="12345678" maxLength={12} />
+            <Field name="newPassword" label="Nueva contraseña" type="password" autoComplete="new-password"
+              minLength={minimumPasswordLength} maxLength={maximumPasswordLength}
+              placeholder={`Mínimo ${minimumPasswordLength} caracteres`} />
+            <Field name="confirmPassword" label="Confirmar nueva contraseña" type="password" autoComplete="new-password"
+              minLength={minimumPasswordLength} maxLength={maximumPasswordLength}
+              placeholder="Repite tu nueva contraseña" />
+            {error && <p className="field-error" role="alert">{error}</p>}
+            <button type="submit" className="btn-submit" disabled={pending || isAuthenticated || isLoading}>
+              {pending || isAuthenticated ? "Restableciendo…" : "Restablecer contraseña"}
+            </button>
+          </form>
+          <div className="quick-links">
+            <button type="button" className="underline bg-transparent border-0 p-0 cursor-pointer text-inherit font-inherit"
+              onClick={() => { setResetView("email-request"); setError(""); setInfo(""); }}>
+              Pedir otro código
+            </button>
+          </div>
         </>
       ) : (
         <>
           <p className="field-hint" style={{ marginBottom: 16 }}>
             {info || (client
-              ? "Usa el código que recibiste por notificación push, uno de tus códigos de respaldo (PDF) o un código temporal de administrador."
+              ? "Usa uno de tus códigos de respaldo (PDF) o un código temporal de administrador."
               : "Usa uno de tus códigos de respaldo (PDF) o pide un código temporal de 6 dígitos al dueño de tu negocio (si eres staff) o al administrador.")}
           </p>
           <form onSubmit={submitCodeReset} aria-busy={pending || isAuthenticated}>
@@ -237,7 +345,34 @@ export function AuthForm({ mode, initialRole, businessId }: {
     </>
   );
 
-  const form = resetView !== "none" ? resetForm : (
+  const verifyForm = (
+    <>
+      {client ? <h2 className="auth-title">Confirma tu correo</h2> : <h1 className="auth-title">Confirma tu correo</h1>}
+      <p className="field-hint" style={{ marginBottom: 16 }}>{info}</p>
+      <form onSubmit={submitEmailConfirmation} aria-busy={pending || isAuthenticated}>
+        <Field name="code" label="Código del correo" type="text" inputMode="numeric" autoComplete="one-time-code"
+          spellCheck={false} placeholder="12345678" maxLength={12} autoFocus />
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <button type="submit" className="btn-submit" disabled={pending || isAuthenticated || isLoading}>
+          {pending || isAuthenticated ? "Confirmando…" : "Confirmar y entrar"}
+        </button>
+      </form>
+      <div className="quick-links">
+        <button type="button" className="underline bg-transparent border-0 p-0 cursor-pointer text-inherit font-inherit"
+          disabled={pending || resendIn > 0} onClick={resendConfirmation}>
+          {resendIn > 0 ? `Reenviar código en ${resendIn} s` : "Reenviar código"}
+        </button>
+      </div>
+      <div className="quick-links">
+        <button type="button" className="underline bg-transparent border-0 p-0 cursor-pointer text-inherit font-inherit"
+          onClick={() => { setResetView("none"); setError(""); setInfo(""); }}>
+          Usar otro correo
+        </button>
+      </div>
+    </>
+  );
+
+  const form = resetView === "verify-email" ? verifyForm : resetView !== "none" ? resetForm : (
     <>
       <nav className="tab-bar" aria-label="Acceso a Maat">
         <Link className="tab-btn" href={`${accessPath}?tab=login${roleParam}${businessParam}`} aria-current={!signup ? "page" : undefined}>Iniciar sesión</Link>
@@ -294,7 +429,7 @@ export function AuthForm({ mode, initialRole, businessId }: {
           <button
             type="button"
             className="underline bg-transparent border-0 p-0 cursor-pointer text-inherit font-inherit"
-            onClick={() => { setResetView(client ? "push-request" : "code-reset"); setError(""); setInfo(""); }}
+            onClick={() => { setResetView("email-request"); setError(""); setInfo(""); }}
           >
             ¿Olvidaste tu contraseña?
           </button>

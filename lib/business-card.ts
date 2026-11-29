@@ -8,6 +8,13 @@ export const cardImageLimit = 150 * 1024;
 export const defaultBackgroundTint = 55;
 export const cardImageSlots = ["logo", "background", "stampLogo", "cover"] as const;
 export type CardImageSlot = (typeof cardImageSlots)[number];
+/** The largest each image is kept at. The browser shrinks to it before uploading; the server compresses from there. */
+export const cardImageSizes: Record<CardImageSlot, { width: number; height: number }> = {
+  logo: { width: 512, height: 512 },
+  background: { width: 1440, height: 1800 },
+  stampLogo: { width: 256, height: 256 },
+  cover: { width: 1440, height: 960 },
+};
 
 export const stampAnimations = {
   press: "Golpe de sello",

@@ -12,6 +12,7 @@ import {
   type CardDetails, type CardImageSlot,
 } from "@/lib/business-card";
 import { randomPrizeId } from "@/lib/prizes";
+import { shrinkCardImage } from "@/lib/card-images.client";
 import { saveAccountCard } from "./actions";
 import { CardPreview, type PreviewMode } from "./card-preview";
 import { stampGlyphs } from "./stamp-icons";
@@ -133,12 +134,12 @@ export function CardStudio({ initial, logoUrl, backgroundUrl, stampLogoUrl, cove
     setSaving(true);
     setStatus(undefined);
     const files = new FormData();
-    for (const slot of cardImageSlots) {
-      const image = images[slot];
-      if (image === null) files.set(slot, "remove");
-      if (image) files.set(slot, image.file);
-    }
     try {
+      for (const slot of cardImageSlots) {
+        const image = images[slot];
+        if (image === null) files.set(slot, "remove");
+        if (image) files.set(slot, await shrinkCardImage(image.file, slot));
+      }
       const cleanedWorld = sanitizeWorldForSave(draft.world);
       const { world: _ignored, ...rest } = draft;
       void _ignored;

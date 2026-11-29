@@ -1,16 +1,17 @@
 "use client";
 
-import { useConvexAuth, useQuery } from "convex/react";
+import { useConvexAuth } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import { formatMemberCode } from "@/lib/member-code";
 import { lastVisitText, number } from "./format";
+import { useSnapshot } from "./use-snapshot";
 
 const roles = { owner: "Dueño", staff: "Staff" } as const;
 
 /** Every prize handed over, and by whom. */
-export function Deliveries({ today }: { today: string }) {
+export function Deliveries({ today, version }: { today: string; version: number }) {
   const { isAuthenticated } = useConvexAuth();
-  const data = useQuery(api.owners.dashboard.deliveries, isAuthenticated ? {} : "skip");
+  const data = useSnapshot(api.owners.dashboard.deliveries, isAuthenticated ? {} : "skip", version);
 
   if (!data) return <p className="dashboard-loading" role="status">Cargando las entregas…</p>;
   if (data.deliveries.length === 0) {

@@ -3,6 +3,7 @@
 import { useConvexAuth, useQuery } from "convex/react";
 import { useEffect, useState } from "react";
 import { api } from "@/convex/_generated/api";
+import { dayKey } from "@/lib/stamp-day";
 import { Composer } from "./composer";
 import { History } from "./history";
 import { ProximitySection } from "./proximity-section";
@@ -24,8 +25,9 @@ export function Campaigns() {
   const { isAuthenticated } = useConvexAuth();
   const now = useNow();
   const config = useQuery(api.notifications.config);
-  const latest = useQuery(api.owners.campaigns.overview, isAuthenticated ? { now } : "skip");
-  // The page keeps its numbers while a new minute loads, so nothing being typed is lost.
+  // The query takes the day, not the minute, so its cached answer serves the whole day.
+  const latest = useQuery(api.owners.campaigns.overview, isAuthenticated ? { today: dayKey(now) } : "skip");
+  // The page keeps its numbers while a new day loads, so nothing being typed is lost.
   const [kept, setKept] = useState(latest);
   if (latest && latest !== kept) setKept(latest);
   const data = latest ?? kept;

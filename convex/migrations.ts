@@ -1,6 +1,11 @@
+import { paginationOptsValidator } from "convex/server";
+import { v } from "convex/values";
 import { dayKey, sameStampDay } from "../lib/stamp-day";
+import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
+import { locationOf } from "./customerLocations";
+import { totalsOf } from "./organizationTotals";
 
 /**
  * Rebuilds the dashboard's totals from the cards, stamp records and delivered prizes. Needed once for data created
@@ -54,5 +59,94 @@ export const rebuildDashboard = internalMutation({
     for (const row of await ctx.db.query("dailyStats").collect()) await ctx.db.delete("dailyStats", row._id);
     for (const row of totals.values()) await ctx.db.insert("dailyStats", row);
     return { cards: memberships.length, stamps, days: totals.size };
+  },
+});
+
+/**
+ * Moves locations customers shared from their account to customerLocations. Needed once; running it
+ * again changes nothing. Goes through the accounts in batches, each its own transaction.
+ *
+ *   npx convex run migrations:moveCustomerLocations '{"paginationOpts":{"numItems":200,"cursor":null}}'
+ */
+export const moveCustomerLocations = internalMutation({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { paginationOpts }) => {
+    const page = await ctx.db.query("users").paginate(paginationOpts);
+    let moved = 0;
+    for (const user of page.page) {
+      if (!user.lastLocation) continue;
+      const { lat, lng, updatedAt } = user.lastLocation;
+      const saved = await locationOf(ctx, user._id);
+      if (!saved) await ctx.db.insert("customerLocations", { userId: user._id, lat, lng, updatedAt });
+      else if (saved.updatedAt < updatedAt) await ctx.db.patch("customerLocations", saved._id, { lat, lng, updatedAt });
+      await ctx.db.patch("users", user._id, { lastLocation: undefined });
+      moved++;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.migrations.moveCustomerLocations, {
+        paginationOpts: { numItems: paginationOpts.numItems, cursor: page.continueCursor },
+      });
+    }
+    return { moved, done: page.isDone };
+  },
+});
+
+/**
+ * Counts each business's following customers into organizationTotals. Needed once for businesses from
+ * before the totals; each business is counted in its own transaction, so it's exact and running it
+ * again changes nothing.
+ *
+ *   npx convex run migrations:backfillOrganizationTotals
+ */
+export const backfillOrganizationTotals = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const organizations = await ctx.db.query("organizations").collect();
+    for (const organization of organizations) {
+      await ctx.scheduler.runAfter(0, internal.migrations.countOrganizationCustomers, { organizationId: organization._id });
+    }
+    return { businesses: organizations.length };
+  },
+});
+
+export const countOrganizationCustomers = internalMutation({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const cards = await ctx.db.query("memberships")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .collect();
+    const customers = cards.filter((card) => card.leftAt === undefined).length;
+    const row = await totalsOf(ctx, organizationId);
+    if (row) await ctx.db.patch("organizationTotals", row._id, { customers });
+    else await ctx.db.insert("organizationTotals", { organizationId, customers });
+    return { customers };
+  },
+});
+
+/**
+ * Marks the email of every password account created before `before` as confirmed. Run once right after
+ * email confirmation is deployed: accounts from before it never confirmed their email, and without this
+ * each would be asked for a code at its next sign-in (a mistyped address would lock its owner out).
+ * `before` defaults to now; pass the deploy time instead if new accounts may have signed up since.
+ *
+ *   npx convex run migrations:markExistingEmailsVerified '{"paginationOpts":{"numItems":200,"cursor":null}}'
+ */
+export const markExistingEmailsVerified = internalMutation({
+  args: { paginationOpts: paginationOptsValidator, before: v.optional(v.number()) },
+  handler: async (ctx, { paginationOpts, before }) => {
+    const cutoff = before ?? Date.now();
+    const page = await ctx.db.query("authAccounts").paginate(paginationOpts);
+    let marked = 0;
+    for (const account of page.page) {
+      if (account.provider !== "password" || account.emailVerified || account._creationTime >= cutoff) continue;
+      await ctx.db.patch("authAccounts", account._id, { emailVerified: account.providerAccountId });
+      marked++;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.migrations.markExistingEmailsVerified, {
+        paginationOpts: { numItems: paginationOpts.numItems, cursor: page.continueCursor }, before: cutoff,
+      });
+    }
+    return { marked, done: page.isDone };
   },
 });

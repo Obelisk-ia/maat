@@ -10,39 +10,79 @@ function text(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
+/** An 8-digit code. Convex Auth allows 10 wrong ones an hour, so guessing one isn't practical. */
+function eightDigitCode() {
+  const bytes = new Uint32Array(1);
+  crypto.getRandomValues(bytes);
+  return String(10_000_000 + (bytes[0] % 90_000_000));
+}
+
+/**
+ * Emails a code through Resend, from AUTH_EMAIL_FROM: an address on the domain verified in Resend.
+ * Phones and Mac offer to fill the code in from Mail because the field asks for a one-time code
+ * and the subject and text call it a code.
+ *
+ *   npx convex env set AUTH_RESEND_KEY re_...
+ *   npx convex env set AUTH_EMAIL_FROM "Maat <maat@donotreply.maat.cards>"
+ */
+async function sendCode(ctx: unknown, address: string, code: string, purpose: { subject: string; lead: string; ignore: string }) {
+  const apiKey = process.env.AUTH_RESEND_KEY;
+  const from = process.env.AUTH_EMAIL_FROM;
+  if (!apiKey || !from) throw new ConvexError("El envío de correos no está configurado. Avísale al administrador.");
+  const email = address.trim().toLowerCase();
+  // Sending costs and lands in someone's inbox, so each address gets only a few a day. Convex Auth
+  // hands the action's context to the provider; see convex/account.ts:noteAuthEmail.
+  const runner = ctx as { runMutation?: (fn: typeof internal.account.noteAuthEmail, args: { email: string }) => Promise<null> };
+  if (!runner?.runMutation) throw new ConvexError("No pudimos enviar el correo. Intenta de nuevo.");
+  await runner.runMutation(internal.account.noteAuthEmail, { email });
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from,
+      to: [email],
+      subject: `${purpose.subject} en Maat: tu código es ${code}`,
+      html: `<p>${purpose.lead}</p><p>Tu código es:</p><p style="font-size:28px;font-weight:800;letter-spacing:4px;">${code}</p><p>Vence en 15 minutos. ${purpose.ignore}</p>`,
+      text: `${purpose.lead}\n\nTu código es: ${code}\n\nVence en 15 minutos. ${purpose.ignore}`,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    console.warn(`Resend answered ${response.status}: ${(await response.text()).slice(0, 200)}`);
+    throw new ConvexError("No pudimos enviar el correo. Intenta de nuevo.");
+  }
+}
+
+/** Resets a password. It can also be reset with an admin or owner code or the recovery kit (convex/account.ts). */
 const PasswordResetEmail = Email({
   id: "password-reset",
-  maxAge: 60 * 15, // 15 minutes
-  async generateVerificationToken() {
-    const bytes = new Uint32Array(1);
-    crypto.getRandomValues(bytes);
-    return String(100000 + (bytes[0] % 900000));
-  },
-  async sendVerificationRequest({ identifier: email, token }) {
-    const apiKey = process.env.AUTH_RESEND_KEY;
-    const from = process.env.AUTH_EMAIL_FROM ?? "Maat <onboarding@resend.dev>";
-    if (!apiKey) {
-      // Dev fallback when Resend isn't configured yet: log the 6-digit code in Convex logs.
-      console.info(`[Maat Password Reset] Código para ${email}: ${token}`);
-      return;
-    }
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from,
-        to: [email],
-        subject: "Tu código para restablecer tu contraseña en Maat",
-        html: `<p>Recibimos una solicitud para cambiar tu contraseña en <strong>Maat</strong>.</p><p>Tu código de verificación es:</p><p style="font-size:28px;font-weight:800;letter-spacing:4px;">${token}</p><p>Este código vence en 15 minutos. Si no solicitaste este cambio, puedes ignorar este correo.</p>`,
-        text: `Tu código para restablecer tu contraseña en Maat es: ${token}\n\nVence en 15 minutos. Si no lo solicitaste, ignora este correo.`,
-      }),
+  maxAge: 60 * 15,
+  generateVerificationToken: async () => eightDigitCode(),
+  async sendVerificationRequest({ identifier, token }, ctx?: unknown) {
+    await sendCode(ctx, identifier, token, {
+      subject: "Cambiar tu contraseña",
+      lead: "Recibimos una solicitud para cambiar tu contraseña en Maat.",
+      ignore: "Si no lo pediste, ignora este correo: tu contraseña no cambia.",
     });
-    if (!response.ok) {
-      throw new ConvexError("No pudimos enviar el correo de recuperación. Intenta de nuevo.");
-    }
+  },
+});
+
+/**
+ * Confirms the email of a new owner or staff account before its first sign-in, so the address can be
+ * trusted to reset the password. Customers skip it (see profile below). Accounts from before this were
+ * marked confirmed (migrations:markExistingEmailsVerified).
+ */
+const ConfirmEmail = Email({
+  id: "confirm-email",
+  maxAge: 60 * 15,
+  generateVerificationToken: async () => eightDigitCode(),
+  async sendVerificationRequest({ identifier, token }, ctx?: unknown) {
+    await sendCode(ctx, identifier, token, {
+      subject: "Confirmar tu correo",
+      lead: "Escribe este código en Maat para confirmar tu correo y entrar a tu cuenta.",
+      ignore: "Si no creaste una cuenta en Maat, ignora este correo.",
+    });
   },
 });
 
@@ -50,16 +90,23 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
   providers: [
     Password({
       reset: PasswordResetEmail,
+      verify: ConfirmEmail,
       profile(params): Record<string, Value> & { email: string } {
         const email = text(params.email).trim().toLowerCase();
         if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           throw new ConvexError("Escribe un correo electrónico válido.");
         }
         if (params.flow !== "signUp") return { email };
+        const role = text(params.role);
         return {
           email,
+          // Customers sign up at the counter and go straight in: their account starts out "confirmed",
+          // so Convex Auth doesn't ask for a code. Owners and staff confirm, since their accounts run a
+          // business. A customer's email is still how they reset the password: someone with another
+          // person's address only makes an account that person can take over with a reset.
+          ...(role === "client" ? { emailVerified: true } : {}),
           name: text(params.name),
-          role: text(params.role),
+          role,
           businessName: text(params.businessName),
           inviteCode: text(params.inviteCode),
           phone: text(params.phone),

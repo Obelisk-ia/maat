@@ -7,6 +7,7 @@ import { dayKey, daysBetween } from "../../lib/stamp-day";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { mutation, query, type QueryCtx } from "../_generated/server";
+import { locationOf } from "../customerLocations";
 import { isMuted } from "../notifications";
 import { cardOf, isOrganizationActive } from "../organizations";
 import { dailyLimitsOff, devicesFor, recentLog, sendToCard } from "../reminderSend";
@@ -17,6 +18,12 @@ const deviceLimit = 10;
 const testWaitMs = 20_000;
 // Long enough to close the app and see the notification arrive.
 const testDelayMs = 6_000;
+// The app reports at most once a minute. Anything closer, from an older version or a tampered
+// client, is ignored: each report can read every followed business.
+const locationReportGapMs = 55_000;
+// A report from about the same place is only saved, and checked against businesses again, this often.
+const locationRefreshMs = 30 * 60_000;
+const locationMoveMeters = 50;
 
 async function deviceAt(ctx: QueryCtx, endpoint: string) {
   return ctx.db.query("pushSubscriptions").withIndex("by_endpoint", (q) => q.eq("endpoint", endpoint)).unique();
@@ -43,7 +50,7 @@ export const status = query({
       subscribed: mine !== null,
       lastResult: mine?.lastResult ?? null,
       mutedCards: muted.map((row) => row.membershipId),
-      hasLocation: user.lastLocation !== undefined,
+      hasLocation: await locationOf(ctx, user._id) !== null,
     };
   },
 });
@@ -81,15 +88,16 @@ export const unsubscribe = mutation({
   },
 });
 
-/** Marks this device signed out so normal alerts pause, while keeping it reachable for password reset OTP. */
+/**
+ * Signing out: this device stops getting the customer's notifications, and is forgotten. Signing in
+ * again registers it again. (It once stayed, to receive password reset codes; those now go by email.)
+ */
 export const markSignedOut = mutation({
   args: { endpoint: v.string() },
   handler: async (ctx, { endpoint }) => {
     const user = await currentClient(ctx);
     const device = await deviceAt(ctx, endpoint);
-    if (device?.userId === user._id) {
-      await ctx.db.patch("pushSubscriptions", device._id, { signedOutAt: Date.now() });
-    }
+    if (device?.userId === user._id) await ctx.db.delete("pushSubscriptions", device._id);
     return null;
   },
 });
@@ -158,9 +166,17 @@ export const reportLocation = mutation({
     }
     const now = Date.now();
     const coords = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
-    await ctx.db.patch("users", user._id, {
-      lastLocation: { ...coords, updatedAt: now },
-    });
+    const saved = await locationOf(ctx, user._id);
+    if (saved) {
+      const age = now - saved.updatedAt;
+      // Too soon, or still in the same place: it was already saved and checked.
+      if (age < locationReportGapMs || (age < locationRefreshMs && distanceMeters(saved, coords) < locationMoveMeters)) {
+        return { checked: 0, triggered: [] as string[] };
+      }
+      await ctx.db.patch("customerLocations", saved._id, { ...coords, updatedAt: now });
+    } else {
+      await ctx.db.insert("customerLocations", { userId: user._id, ...coords, updatedAt: now });
+    }
 
     if (!process.env.VAPID_PRIVATE_KEY) {
       return { checked: 0, triggered: [] as string[] };
@@ -218,6 +234,8 @@ export const clearLocation = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await currentClient(ctx);
+    const saved = await locationOf(ctx, user._id);
+    if (saved) await ctx.db.delete("customerLocations", saved._id);
     if (user.lastLocation !== undefined) {
       await ctx.db.patch("users", user._id, { lastLocation: undefined });
     }

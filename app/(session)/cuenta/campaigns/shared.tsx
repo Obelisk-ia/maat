@@ -14,6 +14,7 @@ import {
   type Audience, type AudienceType, type Placeholder,
 } from "@/lib/reminders";
 import { cardProgress } from "@/lib/card-progress";
+import { dayKey } from "@/lib/stamp-day";
 
 export type Overview = FunctionReturnType<typeof api.owners.campaigns.overview>;
 
@@ -115,8 +116,8 @@ export function AudienceCount({ audience, reminderDays, now, valid }: {
 }) {
   const { isAuthenticated } = useConvexAuth();
   const latest = useQuery(api.owners.campaigns.preview,
-    isAuthenticated && valid ? { audience, reminderDays, now } : "skip");
-  // The same question asked a minute later keeps its answer on screen meanwhile.
+    isAuthenticated && valid ? { audience, reminderDays, today: dayKey(now) } : "skip");
+  // The same question asked on a new day keeps its answer on screen meanwhile.
   const asked = JSON.stringify([audience, reminderDays]);
   const [kept, setKept] = useState<{ asked: string; count: typeof latest }>();
   if (latest && latest !== kept?.count) setKept({ asked, count: latest });

@@ -4,6 +4,7 @@ import { mutation, query } from "../_generated/server";
 import { currentClient } from "./currentClient";
 import { countToday } from "../dailyStats";
 import { cardDesign, isOrganizationActive } from "../organizations";
+import { countCustomers } from "../organizationTotals";
 import { latestRedemptions } from "../redemptions";
 
 /** The signed-in customer's cards, newest first, each with its business's current design. */
@@ -63,7 +64,10 @@ export const join = mutation({
       .unique();
     if (existing) {
       const restored = existing.leftAt !== undefined;
-      if (restored) await ctx.db.patch("memberships", existing._id, { leftAt: undefined });
+      if (restored) {
+        await ctx.db.patch("memberships", existing._id, { leftAt: undefined });
+        await countCustomers(ctx, organizationId, 1);
+      }
       return { membershipId: existing._id, added: false, restored };
     }
 
@@ -75,6 +79,7 @@ export const join = mutation({
       clientId: user._id, organizationId, code, stamps: 0, visits: 0,
     });
     await countToday(ctx, organizationId, { newCustomers: 1 });
+    await countCustomers(ctx, organizationId, 1);
     return { membershipId, added: true, restored: false };
   },
 });
@@ -86,7 +91,10 @@ export const leave = mutation({
     const user = await currentClient(ctx);
     const membership = await ctx.db.get("memberships", membershipId);
     if (!membership || membership.clientId !== user._id) throw new ConvexError("Esa tarjeta no es tuya.");
-    if (membership.leftAt === undefined) await ctx.db.patch("memberships", membershipId, { leftAt: Date.now() });
+    if (membership.leftAt === undefined) {
+      await ctx.db.patch("memberships", membershipId, { leftAt: Date.now() });
+      await countCustomers(ctx, membership.organizationId, -1);
+    }
     return null;
   },
 });
