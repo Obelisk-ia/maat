@@ -2,7 +2,7 @@ import type { FunctionReturnType } from "convex/server";
 import type { api } from "@/convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { cardProgress, nextStepText } from "@/lib/card-progress";
-import { dashboardPeriods } from "@/lib/dashboard-periods";
+import { dashboardPeriods, totalVisits } from "@/lib/dashboard-periods";
 import { formatMemberCode } from "@/lib/member-code";
 import { lastVisitText, number } from "./format";
 import { Stat } from "./stat";
@@ -20,7 +20,8 @@ export function Overview({ data, today, onShowCustomers, onEditCard }: {
 }) {
   const { current, previous, following, visitors, returned } = data;
   const period = dashboardPeriods[data.period];
-  const visits = current.firstVisits + current.returnVisits;
+  const visits = totalVisits(current);
+  const sameDay = current.sameDayVisits > 0 || data.chart.some((column) => column.sameDayVisits > 0);
 
   return (
     <>
@@ -30,8 +31,8 @@ export function Overview({ data, today, onShowCustomers, onEditCard }: {
           detail={`${number.format(data.joinedToday)} hoy`}
           change={{ current: current.newCustomers, previous: previous.newCustomers, period: period.previous }} />
         <Stat label="Visitas" value={number.format(visits)}
-          detail={`${number.format(current.firstVisits)} ${current.firstVisits === 1 ? "primera" : "primeras"} · ${number.format(current.returnVisits)} de regreso`}
-          change={{ current: visits, previous: previous.firstVisits + previous.returnVisits, period: period.previous }} />
+          detail={`${number.format(current.firstVisits)} ${current.firstVisits === 1 ? "primera" : "primeras"} · ${number.format(current.returnVisits)} de regreso${sameDay ? ` · ${number.format(current.sameDayVisits)} el mismo día` : ""}`}
+          change={{ current: visits, previous: totalVisits(previous), period: period.previous }} />
         <Stat label="Clientes que regresaron" value={number.format(returned)}
           detail={`de ${people(visitors)} que ${visitors === 1 ? "vino" : "vinieron"} en el periodo`} />
         <Stat label="Tasa de regreso" value={visitors ? `${Math.round((returned / visitors) * 100)}%` : "—"}
@@ -47,7 +48,7 @@ export function Overview({ data, today, onShowCustomers, onEditCard }: {
       <div className="dashboard-split">
         <section className="dashboard-panel" aria-labelledby="visits-title">
           <h2 id="visits-title">Visitas por {period.bucket}</h2>
-          <p>Clientes que regresan y primeras visitas</p>
+          <p>Clientes que regresan, primeras visitas{sameDay ? " y repetidas el mismo día" : ""}</p>
           <VisitsChart key={data.period} columns={data.chart} bucketName={period.bucket} />
         </section>
 

@@ -110,7 +110,8 @@ export function StampStation() {
           </div>
           {!term && <p className="station-empty">Aquí aparecerá la tarjeta del cliente.</p>}
           {term && result?.valid && result.matches.map((match) => (
-            <StampTarget key={match.membershipId} design={result.design} match={match} onScan={() => setScanning(true)} />
+            <StampTarget key={match.membershipId} design={result.design} match={match}
+              oneStampPerDay={result.oneStampPerDay} onScan={() => setScanning(true)} />
           ))}
         </div>
       </div>
@@ -128,9 +129,10 @@ export function StampStation() {
   );
 }
 
-function StampTarget({ design, match, onScan }: {
+function StampTarget({ design, match, oneStampPerDay, onScan }: {
   design: Found["design"];
   match: Found["matches"][number];
+  oneStampPerDay: boolean;
   onScan: () => void;
 }) {
   const addStamp = useMutation(api.staff.stamps.add);
@@ -144,7 +146,7 @@ function StampTarget({ design, match, onScan }: {
   const full = stamps >= total;
   const [openedAt] = useState(() => Date.now());
   // The server enforces the daily limit; this explains it before anyone taps.
-  const stampedToday = match.lastStampAt !== null && sameStampDay(match.lastStampAt, openedAt);
+  const stampedToday = oneStampPerDay && match.lastStampAt !== null && sameStampDay(match.lastStampAt, openedAt);
 
   async function stamp() {
     setPending(true);

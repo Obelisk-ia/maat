@@ -48,18 +48,25 @@ export function periodRange(period: DashboardPeriod, today: string) {
   return { start, previousStart: addDays(start, -days), buckets };
 }
 
-export type DayTotals = { newCustomers: number; firstVisits: number; returnVisits: number; rewards: number };
-/** Days saved before prizes could be redeemed have no prize count. */
-type DayRow = Omit<DayTotals, "rewards"> & { rewards?: number; day: string };
+export type DayTotals = {
+  newCustomers: number; firstVisits: number; returnVisits: number; sameDayVisits: number; rewards: number;
+};
+/** Days saved before prizes could be redeemed, or before same-day visits were counted, lack those counts. */
+type DayRow = Omit<DayTotals, "rewards" | "sameDayVisits"> & { rewards?: number; sameDayVisits?: number; day: string };
 
 export function sumDays(rows: DayRow[], from: string, to: string): DayTotals {
-  const totals = { newCustomers: 0, firstVisits: 0, returnVisits: 0, rewards: 0 };
+  const totals = { newCustomers: 0, firstVisits: 0, returnVisits: 0, sameDayVisits: 0, rewards: 0 };
   for (const row of rows) {
     if (row.day < from || row.day > to) continue;
     totals.newCustomers += row.newCustomers;
     totals.firstVisits += row.firstVisits;
     totals.returnVisits += row.returnVisits;
+    totals.sameDayVisits += row.sameDayVisits ?? 0;
     totals.rewards += row.rewards ?? 0;
   }
   return totals;
 }
+
+/** Every visit: first, returning on a new day, and again the same day. */
+export const totalVisits = (totals: Pick<DayTotals, "firstVisits" | "returnVisits" | "sameDayVisits">) =>
+  totals.firstVisits + totals.returnVisits + totals.sameDayVisits;

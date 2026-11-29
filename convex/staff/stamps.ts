@@ -6,7 +6,7 @@ import { sameStampDay } from "../../lib/stamp-day";
 import type { Doc, Id } from "../_generated/dataModel";
 import { mutation, query, type QueryCtx } from "../_generated/server";
 import { countToday } from "../dailyStats";
-import { cardDesign, cardOf, restartsAfterFinalPrize } from "../organizations";
+import { cardDesign, cardOf, oneStampPerDay, restartsAfterFinalPrize } from "../organizations";
 import { markReturned } from "../reminderSend";
 import { latestRedemptions } from "../redemptions";
 import { currentStamper, followedCard } from "./currentStamper";
@@ -48,6 +48,7 @@ export const find = query({
     return {
       valid: true as const,
       design: await cardDesign(ctx, organization),
+      oneStampPerDay: oneStampPerDay(organization),
       matches: await Promise.all(memberships.map(async (membership) => {
         const redeemedPrizes = membership.redeemedPrizes ?? [];
         const { goals, ready } = cardProgress(cardOf(organization), membership.stamps, redeemedPrizes);
@@ -86,8 +87,10 @@ export const add = mutation({
     const total = cardOf(organization).totalStamps;
     if (membership.stamps >= total) throw new ConvexError("La tarjeta ya está completa.");
     // Checked inside the transaction, so two registers can't both give today's stamp.
+    const now = Date.now();
     const last = await lastStampTime(ctx, membershipId);
-    if (last !== null && sameStampDay(last, Date.now())) {
+    const sameDay = last !== null && sameStampDay(last, now);
+    if (oneStampPerDay(organization) && sameDay) {
       throw new ConvexError("Este cliente ya recibió su sello de hoy. Puede ganar otro mañana.");
     }
 
@@ -95,11 +98,14 @@ export const add = mutation({
     const visits = membership.visits ?? (await ctx.db.query("stampEvents")
       .withIndex("by_membership", (q) => q.eq("membershipId", membershipId))
       .collect()).length;
+    // A business that allows several stamps a day sees those repeats apart from visits on new days.
     await ctx.db.patch("memberships", membershipId, {
-      stamps: membership.stamps + 1, visits: visits + 1, lastVisitAt: Date.now(),
+      stamps: membership.stamps + 1, visits: visits + 1, lastVisitAt: now,
+      ...(sameDay && { sameDayVisits: (membership.sameDayVisits ?? 0) + 1 }),
     });
     await ctx.db.insert("stampEvents", { membershipId, organizationId: organization._id, staffId });
-    await countToday(ctx, organization._id, last === null ? { firstVisits: 1 } : { returnVisits: 1 });
+    await countToday(ctx, organization._id,
+      last === null ? { firstVisits: 1 } : sameDay ? { sameDayVisits: 1 } : { returnVisits: 1 });
     await markReturned(ctx, membershipId);
     return { stamps: membership.stamps + 1 };
   },

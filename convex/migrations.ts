@@ -1,4 +1,4 @@
-import { dayKey } from "../lib/stamp-day";
+import { dayKey, sameStampDay } from "../lib/stamp-day";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./_generated/server";
 
@@ -14,14 +14,16 @@ export const rebuildDashboard = internalMutation({
   handler: async (ctx) => {
     const totals = new Map<string, {
       organizationId: Id<"organizations">; day: string;
-      newCustomers: number; firstVisits: number; returnVisits: number; rewards: number;
+      newCustomers: number; firstVisits: number; returnVisits: number; sameDayVisits: number; rewards: number;
     }>();
     function on(organizationId: Id<"organizations">, time: number) {
       const day = dayKey(time);
       const key = `${organizationId}:${day}`;
       let row = totals.get(key);
       if (!row) {
-        totals.set(key, row = { organizationId, day, newCustomers: 0, firstVisits: 0, returnVisits: 0, rewards: 0 });
+        totals.set(key, row = {
+          organizationId, day, newCustomers: 0, firstVisits: 0, returnVisits: 0, sameDayVisits: 0, rewards: 0,
+        });
       }
       return row;
     }
@@ -34,11 +36,14 @@ export const rebuildDashboard = internalMutation({
         .collect();
       stamps += events.length;
       on(membership.organizationId, membership._creationTime).newCustomers++;
+      let sameDayVisits = 0;
       events.forEach((event, index) => {
-        on(event.organizationId, event._creationTime)[index === 0 ? "firstVisits" : "returnVisits"]++;
+        const sameDay = index > 0 && sameStampDay(events[index - 1]._creationTime, event._creationTime);
+        if (sameDay) sameDayVisits++;
+        on(event.organizationId, event._creationTime)[index === 0 ? "firstVisits" : sameDay ? "sameDayVisits" : "returnVisits"]++;
       });
       await ctx.db.patch("memberships", membership._id, {
-        visits: events.length, lastVisitAt: events.at(-1)?._creationTime,
+        visits: events.length, sameDayVisits, lastVisitAt: events.at(-1)?._creationTime,
       });
     }
 

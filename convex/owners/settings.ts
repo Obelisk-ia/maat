@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 import { mutation, query, type QueryCtx } from "../_generated/server";
 import { createResetCodeForUser } from "../account";
-import { generateInviteCode, isOrganizationActive, restartsAfterFinalPrize } from "../organizations";
+import { generateInviteCode, isOrganizationActive, oneStampPerDay, restartsAfterFinalPrize } from "../organizations";
 
 async function ownerOrganization(ctx: QueryCtx, message: string) {
   const userId = await getAuthUserId(ctx);
@@ -20,7 +20,7 @@ export const rewardSettings = query({
   args: {},
   handler: async (ctx) => {
     const organization = await ownerOrganization(ctx, "Solo el dueño puede ver los ajustes.");
-    return { restartAfterFinalPrize: restartsAfterFinalPrize(organization) };
+    return { restartAfterFinalPrize: restartsAfterFinalPrize(organization), oneStampPerDay: oneStampPerDay(organization) };
   },
 });
 
@@ -29,6 +29,15 @@ export const setRestartAfterFinalPrize = mutation({
   handler: async (ctx, { restartAfterFinalPrize }) => {
     const organization = await ownerOrganization(ctx, "Solo el dueño puede cambiar los ajustes.");
     await ctx.db.patch("organizations", organization._id, { restartAfterFinalPrize });
+    return null;
+  },
+});
+
+export const setOneStampPerDay = mutation({
+  args: { oneStampPerDay: v.boolean() },
+  handler: async (ctx, { oneStampPerDay }) => {
+    const organization = await ownerOrganization(ctx, "Solo el dueño puede cambiar los ajustes.");
+    await ctx.db.patch("organizations", organization._id, { oneStampPerDay });
     return null;
   },
 });

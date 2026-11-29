@@ -1,4 +1,5 @@
-// A customer earns at most one stamp per business each day.
+// A customer may earn at most one stamp per business each day, when the business
+// keeps that rule on (it can be turned off in the owner's settings).
 // A day is the calendar day in Mexico City, so it resets at midnight rather than 24 hours later.
 const day = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",

@@ -31,9 +31,11 @@
 .dashboard-panel > p, .dashboard-near-head p { margin: 4px 0 0; color: #4f4a43; font-size: 13px; }
 
 /* Visits chart. Series colors pass the contrast and color-blindness checks on this surface. */
-.visits-chart { --series-return: #2f64a0; --series-first: #b3741f; }
+/* Validated together on the panel surface (#f7f3ea): CVD-separable, >= 3:1 contrast. */
+.visits-chart { --series-return: #2f64a0; --series-first: #b3741f; --series-same-day: #7b52a8; }
 .visits-chart i[data-series="return"] { background: var(--series-return); }
 .visits-chart i[data-series="first"] { background: var(--series-first); }
+.visits-chart i[data-series="same-day"] { background: var(--series-same-day); }
 .visits-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 14px 0 18px; padding: 0; list-style: none; color: #3f3b35; font-size: 12px; font-weight: 600; }
 .visits-legend li { display: flex; align-items: center; gap: 6px; }
 .visits-legend i { width: 10px; height: 10px; border-radius: 3px; }

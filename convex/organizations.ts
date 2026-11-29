@@ -18,6 +18,10 @@ export const isOrganizationActive = (organization: Doc<"organizations">) =>
 export const restartsAfterFinalPrize = (organization: Doc<"organizations">) =>
   organization.restartAfterFinalPrize ?? true;
 
+/** Whether a client earns at most one stamp per day. Missing means yes. */
+export const oneStampPerDay = (organization: Doc<"organizations">) =>
+  organization.oneStampPerDay ?? true;
+
 /** What a customer may see of a business: its card design. Never the staff invite code. */
 export async function cardDesign(_ctx: QueryCtx, organization: Doc<"organizations">) {
   const { card } = organization;
