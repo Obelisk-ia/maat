@@ -29,7 +29,7 @@ export function Customers({ today }: { today: string }) {
     .filter((customer) => searchable(`${customer.name} ${customer.code}`).includes(term))
     .filter((customer) => filter === "all" ||
       (filter === "prize" && customer.ready.length > 0) ||
-      (filter === "returned" && customer.visits >= 2) ||
+      (filter === "returned" && customer.visits - customer.sameDayVisits >= 2) ||
       (filter === "new" && dayKey(customer.joinedAt) === today));
 
   return (
@@ -67,7 +67,11 @@ export function Customers({ today }: { today: string }) {
                   <span className="dashboard-count">{customer.stamps}/{customer.total}</span>
                   {customer.ready.length > 0 && <span className="dashboard-chip">{customer.ready[0].name}</span>}
                 </td>
-                <td data-label="Visitas">{number.format(customer.visits)}</td>
+                <td data-label="Visitas">
+                  {customer.sameDayVisits > 0 ? (
+                    <span>{number.format(customer.visits)}<small>{number.format(customer.sameDayVisits)} el mismo día</small></span>
+                  ) : number.format(customer.visits)}
+                </td>
                 <td data-label="Premios canjeados">{number.format(customer.prizesRedeemed)}</td>
                 <td data-label="Última visita">{lastVisitText(customer.lastVisitAt, today)}</td>
                 <td data-label="Cliente desde">{joinedText(customer.joinedAt)}</td>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import type { Bucket, DayTotals } from "@/lib/dashboard-periods";
+import { totalVisits, type Bucket, type DayTotals } from "@/lib/dashboard-periods";
 import { number } from "./format";
 
 type Column = Bucket & DayTotals;
@@ -16,16 +16,21 @@ function axisMaximum(highest: number) {
 
 const visitCount = (count: number) => `${number.format(count)} ${count === 1 ? "visita" : "visitas"}`;
 const describe = (column: Column) =>
-  `${column.title}: ${number.format(column.returnVisits)} de regreso, ${number.format(column.firstVisits)} primeras.`;
+  `${column.title}: ${number.format(column.returnVisits)} de regreso, ${number.format(column.firstVisits)} primeras` +
+  (column.sameDayVisits > 0 ? `, ${number.format(column.sameDayVisits)} el mismo día.` : ".");
 
-/** Visits per period, stacked: returning customers on the baseline, first visits above. */
+/**
+ * Visits per period, stacked: returning customers on the baseline, first visits above, and on top
+ * repeat visits the same day. That last series only shows when a business allows several stamps a day.
+ */
 export function VisitsChart({ columns, bucketName }: { columns: Column[]; bucketName: string }) {
   const [active, setActive] = useState<number>();
   // One column is in the tab order; arrow keys move between them.
   const [focusable, setFocusable] = useState(columns.length - 1);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const tabStop = Math.min(focusable, columns.length - 1);
-  const totals = columns.map((column) => column.firstVisits + column.returnVisits);
+  const totals = columns.map(totalVisits);
+  const sameDay = columns.some((column) => column.sameDayVisits > 0);
   const top = axisMaximum(Math.max(...totals));
   // Enough labels to read the axis without them running into each other.
   const labelEvery = columns.length > 20 ? 7 : columns.length > 12 ? 4 : columns.length > 8 ? 2 : 1;
@@ -43,6 +48,7 @@ export function VisitsChart({ columns, bucketName }: { columns: Column[]; bucket
       <ul className="visits-legend">
         <li><i data-series="return" />De regreso</li>
         <li><i data-series="first" />Primera visita</li>
+        {sameDay && <li><i data-series="same-day" />El mismo día</li>}
       </ul>
 
       <div className="visits-plot" onPointerLeave={() => setActive(undefined)}>
@@ -59,6 +65,7 @@ export function VisitsChart({ columns, bucketName }: { columns: Column[]; bucket
               onFocus={() => { setActive(index); setFocusable(index); }} onBlur={() => setActive(undefined)}
               onPointerEnter={() => setActive(index)} onClick={() => setActive(index)}>
               <span className="visits-stack" style={{ height: `${(totals[index] / top) * 100}%` }}>
+                {column.sameDayVisits > 0 && <i data-series="same-day" style={{ flexGrow: column.sameDayVisits }} />}
                 {column.firstVisits > 0 && <i data-series="first" style={{ flexGrow: column.firstVisits }} />}
                 {column.returnVisits > 0 && <i data-series="return" style={{ flexGrow: column.returnVisits }} />}
               </span>
@@ -72,9 +79,10 @@ export function VisitsChart({ columns, bucketName }: { columns: Column[]; bucket
             "--position": `${((active! + 0.5) / columns.length) * 100}%`,
           } as CSSProperties}>
             <span>{shown.title}</span>
-            <strong>{visitCount(shown.firstVisits + shown.returnVisits)}</strong>
+            <strong>{visitCount(totalVisits(shown))}</strong>
             <p><i data-series="return" /><b>{number.format(shown.returnVisits)}</b> de regreso</p>
             <p><i data-series="first" /><b>{number.format(shown.firstVisits)}</b> primeras</p>
+            {sameDay && <p><i data-series="same-day" /><b>{number.format(shown.sameDayVisits)}</b> el mismo día</p>}
           </div>
         )}
       </div>
@@ -83,13 +91,14 @@ export function VisitsChart({ columns, bucketName }: { columns: Column[]; bucket
         <summary>Ver como tabla</summary>
         <div>
           <table>
-            <thead><tr><th scope="col">Periodo</th><th scope="col">De regreso</th><th scope="col">Primeras</th><th scope="col">Total</th></tr></thead>
+            <thead><tr><th scope="col">Periodo</th><th scope="col">De regreso</th><th scope="col">Primeras</th>{sameDay && <th scope="col">El mismo día</th>}<th scope="col">Total</th></tr></thead>
             <tbody>
               {columns.map((column, index) => (
                 <tr key={column.start}>
                   <th scope="row">{column.title}</th>
                   <td>{number.format(column.returnVisits)}</td>
                   <td>{number.format(column.firstVisits)}</td>
+                  {sameDay && <td>{number.format(column.sameDayVisits)}</td>}
                   <td>{number.format(totals[index])}</td>
                 </tr>
               ))}

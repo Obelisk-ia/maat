@@ -58,6 +58,8 @@ export default defineSchema({
     })),
     // Kept apart from the card, so saving the design never changes it. Missing means yes.
     restartAfterFinalPrize: v.optional(v.boolean()),
+    // Whether a client may earn at most one stamp per day. Missing means yes.
+    oneStampPerDay: v.optional(v.boolean()),
   }).index("by_invite_code", ["inviteCode"]),
   // A customer's card at one business.
   memberships: defineTable({
@@ -70,6 +72,8 @@ export default defineSchema({
     leftAt: v.optional(v.number()),
     // Visits are counted apart from stamps, which a future redemption may reset.
     visits: v.optional(v.number()),
+    // Of those visits, how many were another stamp on a day the customer already had one.
+    sameDayVisits: v.optional(v.number()),
     lastVisitAt: v.optional(v.number()),
     // Prizes delivered on the current card. A new card starts it empty.
     redeemedPrizes: v.optional(v.array(v.string())),
@@ -174,6 +178,8 @@ export default defineSchema({
     newCustomers: v.number(),
     firstVisits: v.number(),
     returnVisits: v.number(),
+    // Another stamp for a customer who already got one that day. Only when a business allows it.
+    sameDayVisits: v.optional(v.number()),
     // Prizes delivered. Missing on days saved before redemption existed.
     rewards: v.optional(v.number()),
   }).index("by_organization_and_day", ["organizationId", "day"]),

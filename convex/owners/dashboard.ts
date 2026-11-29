@@ -36,6 +36,10 @@ async function followedCards(ctx: QueryCtx, organization: Doc<"organizations">) 
   };
 }
 
+/** Visited on at least two different days. */
+const cameBack = (membership: Doc<"memberships">) =>
+  (membership.visits ?? 0) - (membership.sameDayVisits ?? 0) >= 2;
+
 // Names and card codes only: the dashboard doesn't need customers' phones or emails.
 async function customerRow(ctx: QueryCtx, membership: Doc<"memberships">) {
   return {
@@ -44,6 +48,7 @@ async function customerRow(ctx: QueryCtx, membership: Doc<"memberships">) {
     code: membership.code,
     stamps: membership.stamps,
     visits: membership.visits ?? 0,
+    sameDayVisits: membership.sameDayVisits ?? 0,
     lastVisitAt: membership.lastVisitAt ?? null,
     redeemedPrizes: membership.redeemedPrizes ?? [],
     prizesRedeemed: membership.prizesRedeemed ?? 0,
@@ -112,8 +117,8 @@ export const overview = query({
       chart: buckets.map((bucket) => ({ ...bucket, ...sumDays(days, bucket.start, bucket.end) })),
       following: followed.length,
       visitors: visitors.length,
-      // Visited in this period, and it wasn't their only visit ever.
-      returned: visitors.filter((membership) => (membership.visits ?? 0) >= 2).length,
+      // Visited in this period, and came on at least two different days. Same-day repeats don't count.
+      returned: visitors.filter(cameBack).length,
       withPrize: progress.filter(({ ready }) => ready.length > 0).length,
       goals,
       nearPrize: await Promise.all(nearPrize.map(({ membership }) => customerRow(ctx, membership))),

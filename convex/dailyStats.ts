@@ -16,6 +16,7 @@ export async function countToday(ctx: MutationCtx, organizationId: Id<"organizat
     newCustomers: (row?.newCustomers ?? 0) + (add.newCustomers ?? 0),
     firstVisits: (row?.firstVisits ?? 0) + (add.firstVisits ?? 0),
     returnVisits: (row?.returnVisits ?? 0) + (add.returnVisits ?? 0),
+    sameDayVisits: (row?.sameDayVisits ?? 0) + (add.sameDayVisits ?? 0),
     rewards: (row?.rewards ?? 0) + (add.rewards ?? 0),
   };
   if (row) await ctx.db.patch("dailyStats", row._id, totals);
