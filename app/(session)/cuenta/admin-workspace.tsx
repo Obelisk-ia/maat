@@ -4,7 +4,7 @@ import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 import {
-  CalendarClock, CheckCircle2, Copy, CreditCard, KeyRound, LogOut, Power, Search, ShieldCheck, XCircle,
+  CalendarClock, CheckCircle2, Copy, CreditCard, KeyRound, LogOut, MailWarning, Power, Search, ShieldCheck, XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState, type FormEvent } from "react";
@@ -488,6 +488,11 @@ export function AdminWorkspace({ user }: { user: AdminUser }) {
                       <span className={`admin-badge admin-badge--${payment.kind}`}>
                         <CalendarClock size={14} aria-hidden="true" /> {payment.label}
                       </span>
+                      {org.ownerEmailConfirmed === false && (
+                        <span className="admin-badge admin-badge--unconfirmed">
+                          <MailWarning size={14} aria-hidden="true" /> Correo sin confirmar
+                        </span>
+                      )}
                     </div>
                     <p className="admin-row-owner">
                       {org.ownerName ? <strong>{org.ownerName}</strong> : <strong>Sin dueño</strong>}
@@ -555,12 +560,18 @@ export function AdminWorkspace({ user }: { user: AdminUser }) {
                     ) : (
                       <Button
                         type="button"
-                        disabled={busy}
+                        disabled={busy || org.ownerEmailConfirmed === false}
+                        aria-describedby={org.ownerEmailConfirmed === false ? `unconfirmed-${org.organizationId}` : undefined}
                         onClick={() => toggleActive(org.organizationId, true)}
                       >
                         <ShieldCheck aria-hidden="true" />
                         {busy ? "Activando…" : "Activar cuenta"}
                       </Button>
+                    )}
+                    {!org.active && org.ownerEmailConfirmed === false && (
+                      <p className="admin-row-note" id={`unconfirmed-${org.organizationId}`}>
+                        El dueño aún no confirma su correo, así que no puede entrar. Podrás activarlo cuando lo confirme.
+                      </p>
                     )}
                   </div>
                 </article>

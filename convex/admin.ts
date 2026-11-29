@@ -10,6 +10,17 @@ import { isOrganizationActive } from "./organizations";
 
 const BILLING_CYCLE_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Whether this user confirmed their email with the code sent at sign-up. Owners and staff must before
+ * they can sign in; accounts from before confirmation existed were marked confirmed.
+ */
+async function emailConfirmed(ctx: QueryCtx, email: string) {
+  const account = await ctx.db.query("authAccounts")
+    .withIndex("providerAndAccountId", (q) => q.eq("provider", "password").eq("providerAccountId", email))
+    .unique();
+  return Boolean(account?.emailVerified);
+}
+
 async function requireAdmin(ctx: QueryCtx) {
   const userId = await getAuthUserId(ctx);
   const user = userId && await ctx.db.get("users", userId);
@@ -91,6 +102,8 @@ export const listOrganizations = query({
         createdAt: organization._creationTime,
         ownerName: owner?.name ?? null,
         ownerEmail: owner?.email ?? null,
+        // An owner who never confirmed can't sign in, so their business isn't worth activating yet.
+        ownerEmailConfirmed: owner ? await emailConfirmed(ctx, owner.email) : null,
         staffCount,
         customerCount,
         lastPaidAt: organization.lastPaidAt ?? null,
@@ -111,6 +124,14 @@ export const setOrganizationActive = mutation({
     const organization = await ctx.db.get("organizations", organizationId);
     if (!organization) {
       throw new ConvexError("No se encontró ese negocio.");
+    }
+    if (active && organization.active !== true) {
+      const owner = (await ctx.db.query("users")
+        .withIndex("by_organization", (q) => q.eq("account.organizationId", organizationId))
+        .collect()).find((member) => member.account.role === "owner");
+      if (owner && !await emailConfirmed(ctx, owner.email)) {
+        throw new ConvexError("El dueño todavía no confirma su correo. Actívalo cuando lo confirme.");
+      }
     }
     await ctx.db.patch("organizations", organizationId, { active });
     return { organizationId, active };
