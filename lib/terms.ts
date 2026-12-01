@@ -4,3 +4,4 @@
  */
 export const TERMS_VERSION = "1.0";
 export const TERMS_LAST_UPDATED = "1 de diciembre de 2026";
+export const TERMS_SUPPORT_EMAIL = "contact@obelisk.com.mx";

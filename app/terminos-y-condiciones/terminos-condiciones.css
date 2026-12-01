@@ -162,9 +162,21 @@
 
 .terms-jump-link:focus-visible,
 .back-link:focus-visible,
-.terms-footer-link:focus-visible {
+.terms-footer-link:focus-visible,
+.terms-inline-link:focus-visible {
   outline: 2px solid var(--accent-navy);
   outline-offset: 2px;
+}
+
+.terms-inline-link {
+  color: var(--accent-navy);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.terms-inline-link:hover {
+  color: var(--accent-navy-hover);
 }
 
 .terms-part {
