@@ -81,11 +81,11 @@ export async function downloadRecoveryKitPdf(info: RecoveryKitInfo): Promise<voi
 
   ctx.fillStyle = "#1f1e1c";
   ctx.font = "800 32px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-  ctx.fillText(info.name, 120, 326);
+  ctx.fillText(info.name, 120, 326, width - 240);
 
   ctx.fillStyle = "#4f4a43";
   ctx.font = "500 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
-  ctx.fillText(`${info.email}  ·  ${ROLE_LABELS[info.role]}  ·  Generado el ${dateText}`, 120, 372);
+  ctx.fillText(`${info.email}  ·  ${ROLE_LABELS[info.role]}  ·  Generado el ${dateText}`, 120, 372, width - 240);
 
   // Backup codes section
   ctx.fillStyle = "#1f1e1c";

@@ -32,11 +32,20 @@ export async function GET(_request: NextRequest, context: RouteContext<"/api/med
     });
   }
 
-  const upstream = await fetch(resolved.url);
+  let upstream: Response;
+  try {
+    upstream = await fetch(resolved.url, { signal: AbortSignal.timeout(10_000) });
+  } catch {
+    return new Response("Upstream error", {
+      status: 502,
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   if (!upstream.ok) {
-    return new Response("Not Found", {
-      status: upstream.status === 404 ? 404 : 502,
-      headers: { "Cache-Control": upstream.status === 404 ? NOT_FOUND_CACHE : "no-store" },
+    const isNotFound = upstream.status === 404;
+    return new Response(isNotFound ? "Not Found" : "Upstream error", {
+      status: isNotFound ? 404 : 502,
+      headers: { "Cache-Control": isNotFound ? NOT_FOUND_CACHE : "no-store" },
     });
   }
 
@@ -50,6 +59,7 @@ export async function GET(_request: NextRequest, context: RouteContext<"/api/med
       "CDN-Cache-Control": IMMUTABLE_CACHE,
       "Vercel-CDN-Cache-Control": IMMUTABLE_CACHE,
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }

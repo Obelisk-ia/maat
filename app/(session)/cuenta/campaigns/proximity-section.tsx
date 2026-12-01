@@ -20,6 +20,26 @@ function cooldownLabel(days: number) {
   return days === 1 ? "Máximo 1 vez al día" : `Cada ${days} días`;
 }
 
+type ProximityDraft = {
+  coords: Coordinates | null;
+  label: string;
+  enabled: boolean;
+  radiusMeters: number;
+  cooldownDays: number;
+  message: string;
+};
+
+function draftFromData(data: Overview): ProximityDraft {
+  return {
+    coords: data.location ? { lat: data.location.lat, lng: data.location.lng } : null,
+    label: data.location?.label ?? "",
+    enabled: data.proximityAlert?.enabled ?? false,
+    radiusMeters: data.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters,
+    cooldownDays: data.proximityAlert?.cooldownDays ?? defaultProximityCooldownDays,
+    message: data.proximityAlert?.message || defaultProximityMessage,
+  };
+}
+
 export function ProximitySection({ data }: { data: Overview }) {
   const save = useMutation(api.owners.campaigns.saveProximitySettings);
   const labelId = useId();
@@ -27,24 +47,18 @@ export function ProximitySection({ data }: { data: Overview }) {
   const radiusId = useId();
   const cooldownId = useId();
 
-  const [coords, setCoords] = useState<Coordinates | null>(
-    () => (data.location ? { lat: data.location.lat, lng: data.location.lng } : null),
-  );
-  const [label, setLabel] = useState(() => data.location?.label ?? "");
+  // Keep draft null until the owner edits a field so live server updates stay in sync.
+  const [draft, setDraft] = useState<ProximityDraft | null>(null);
+  const current = draft ?? draftFromData(data);
+  const { coords, label, enabled, radiusMeters, cooldownDays, message } = current;
   const [pasteInput, setPasteInput] = useState("");
-  const [enabled, setEnabled] = useState(() => data.proximityAlert?.enabled ?? false);
-  const [radiusMeters, setRadiusMeters] = useState(
-    () => data.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters,
-  );
-  const [cooldownDays, setCooldownDays] = useState(
-    () => data.proximityAlert?.cooldownDays ?? defaultProximityCooldownDays,
-  );
-  const [message, setMessage] = useState(
-    () => data.proximityAlert?.message || defaultProximityMessage,
-  );
   const [locating, setLocating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ text: string; error?: boolean }>();
+
+  function patchDraft(changes: Partial<ProximityDraft>) {
+    setDraft((prev) => ({ ...(prev ?? draftFromData(data)), ...changes }));
+  }
 
   function useCurrentLocation() {
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
@@ -59,7 +73,7 @@ export function ProximitySection({ data }: { data: Overview }) {
           lat: Number(position.coords.latitude.toFixed(6)),
           lng: Number(position.coords.longitude.toFixed(6)),
         };
-        setCoords(next);
+        patchDraft({ coords: next });
         setPasteInput("");
         setLocating(false);
         setStatus({ text: "Ubicación detectada. Guarda los cambios para aplicarla." });
@@ -82,7 +96,7 @@ export function ProximitySection({ data }: { data: Overview }) {
     if (!raw.trim()) return;
     const parsed = parseLocationInput(raw);
     if (parsed) {
-      setCoords(parsed);
+      patchDraft({ coords: parsed });
       setStatus({ text: "Coordenadas detectadas. Guarda los cambios para aplicarlas." });
     } else {
       setStatus({
@@ -114,6 +128,8 @@ export function ProximitySection({ data }: { data: Overview }) {
           message: message.trim(),
         },
       });
+      setDraft(null);
+      setPasteInput("");
       setStatus({ text: "Ubicación y aviso por cercanía guardados." });
     } catch (error) {
       setStatus({
@@ -178,7 +194,7 @@ export function ProximitySection({ data }: { data: Overview }) {
               type="text"
               maxLength={120}
               value={label}
-              onChange={(event) => setLabel(event.target.value)}
+              onChange={(event) => patchDraft({ label: event.target.value })}
               placeholder="Ej. Sucursal Roma Norte"
             />
           </div>
@@ -190,7 +206,7 @@ export function ProximitySection({ data }: { data: Overview }) {
           type="checkbox"
           checked={enabled}
           onChange={(event) => {
-            setEnabled(event.target.checked);
+            patchDraft({ enabled: event.target.checked });
             setStatus(undefined);
           }}
         />
@@ -203,7 +219,7 @@ export function ProximitySection({ data }: { data: Overview }) {
           <select
             id={radiusId}
             value={radiusMeters}
-            onChange={(event) => setRadiusMeters(Number(event.target.value))}
+            onChange={(event) => patchDraft({ radiusMeters: Number(event.target.value) })}
           >
             {proximityRadiusOptions.map((option) => (
               <option key={option} value={option}>{formatDistance(option)}</option>
@@ -216,7 +232,7 @@ export function ProximitySection({ data }: { data: Overview }) {
           <select
             id={cooldownId}
             value={cooldownDays}
-            onChange={(event) => setCooldownDays(Number(event.target.value))}
+            onChange={(event) => patchDraft({ cooldownDays: Number(event.target.value) })}
           >
             {proximityCooldownOptions.map((option) => (
               <option key={option} value={option}>{cooldownLabel(option)}</option>
@@ -230,7 +246,7 @@ export function ProximitySection({ data }: { data: Overview }) {
           type="nearby"
           value={message}
           onChange={(value) => {
-            setMessage(value);
+            patchDraft({ message: value });
             setStatus(undefined);
           }}
         />
@@ -260,8 +276,7 @@ export function ProximitySection({ data }: { data: Overview }) {
             variant="ghost"
             disabled={saving}
             onClick={() => {
-              setCoords(null);
-              setEnabled(false);
+              patchDraft({ coords: null, enabled: false });
               setPasteInput("");
               setStatus(undefined);
             }}

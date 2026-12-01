@@ -144,9 +144,21 @@ function StampTarget({ design, match, oneStampPerDay, onScan }: {
   const { total, stamps } = progress;
   const play = useStampPlayback(stamps);
   const full = stamps >= total;
-  const [openedAt] = useState(() => Date.now());
+  // Kept current across midnight and wake-from-sleep so yesterday's card doesn't stay locked.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const refresh = () => setNow(Date.now());
+    const timer = setInterval(refresh, 60_000);
+    const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+  const currentNow = Math.max(now, match.lastStampAt ?? 0);
   // The server enforces the daily limit; this explains it before anyone taps.
-  const stampedToday = oneStampPerDay && match.lastStampAt !== null && sameStampDay(match.lastStampAt, openedAt);
+  const stampedToday = oneStampPerDay && match.lastStampAt !== null && sameStampDay(match.lastStampAt, currentNow);
 
   async function stamp() {
     setPending(true);
@@ -189,7 +201,7 @@ function StampTarget({ design, match, oneStampPerDay, onScan }: {
             {match.recentPrizes.map((prize) => (
               <li key={prize.id}>
                 <strong>{prize.name}</strong>
-                <span>{lastVisitText(prize.at, dayKey(openedAt))} · Entregó {prize.deliveredBy}</span>
+                <span>{lastVisitText(prize.at, dayKey(currentNow))} · Entregó {prize.deliveredBy}</span>
               </li>
             ))}
           </ul>

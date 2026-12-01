@@ -9,7 +9,7 @@ const deviceLimit = 10;
 const hourMs = 3_600_000;
 
 // Customers handled per step while sending; each step is its own transaction.
-export const batchSize = 50;
+export const batchSize = 25;
 
 /** Whole days since the customer's last visit, or null before the first one. */
 export const daysAway = (membership: Doc<"memberships">, today: string) =>
@@ -44,6 +44,14 @@ export function recentLog(ctx: QueryCtx, membershipId: Id<"memberships">) {
     .take(120);
 }
 
+/** O(1) check for whether this card already got a notification on `day`. */
+export async function sentOnDay(ctx: QueryCtx, membershipId: Id<"memberships">, day: string) {
+  const existing = await ctx.db.query("notificationLog")
+    .withIndex("by_membership_and_day", (q) => q.eq("membershipId", membershipId).eq("day", day))
+    .first();
+  return existing !== null;
+}
+
 /** How long a push service keeps trying: until 9 at night, so nothing arrives late at night. */
 function secondsToDeliver(now: number) {
   return Math.round(Math.min(12 * hourMs, Math.max(hourMs, timeAt(dayKey(now), 21) - now)) / 1000);
@@ -58,12 +66,17 @@ export async function sendToCard(
   membership: Doc<"memberships">,
   message: { title: string; body: string },
   reason: Partial<Pick<Doc<"notificationLog">, "ruleId" | "ruleType" | "ruleDays" | "absence" | "campaignId" | "proximity">>,
-  log: Doc<"notificationLog">[],
+  log: Doc<"notificationLog">[] | null,
   devices: Doc<"pushSubscriptions">[],
+  overrideDay?: string,
 ) {
   const now = Date.now();
-  const day = dayKey(now);
-  if (devices.length === 0 || (!dailyLimitsOff() && log.some((entry) => entry.day === day))) return false;
+  const day = overrideDay ?? dayKey(now);
+  if (devices.length === 0) return false;
+  if (!dailyLimitsOff()) {
+    const alreadySent = log ? log.some((entry) => entry.day === day) : await sentOnDay(ctx, membership._id, day);
+    if (alreadySent) return false;
+  }
   const logId = await ctx.db.insert("notificationLog", {
     organizationId: membership.organizationId, membershipId: membership._id, day,
     ...reason, devices: devices.length, failures: 0,
@@ -83,11 +96,21 @@ export async function sendToCard(
   return true;
 }
 
-/** A visit soon after a notification is counted for the latest one. */
+/** A visit soon after a notification is counted for the latest delivered one. */
 export async function markReturned(ctx: MutationCtx, membershipId: Id<"memberships">) {
-  const [latest] = await recentLog(ctx, membershipId);
-  if (latest && latest.accepted !== false && latest.returnedAt === undefined &&
-      Date.now() - latest._creationTime <= returnWindowDays * 24 * hourMs) {
-    await ctx.db.patch("notificationLog", latest._id, { returnedAt: Date.now() });
+  const latestFew = await ctx.db.query("notificationLog")
+    .withIndex("by_membership", (q) => q.eq("membershipId", membershipId))
+    .order("desc")
+    .take(5);
+  const now = Date.now();
+  const latest = latestFew.find((entry) => entry.accepted !== false);
+  if (latest && latest.returnedAt === undefined && now - latest._creationTime <= returnWindowDays * 24 * hourMs) {
+    await ctx.db.patch("notificationLog", latest._id, { returnedAt: now });
+    if (latest.campaignId) {
+      const campaign = await ctx.db.get("campaigns", latest.campaignId);
+      if (campaign && campaign.returned !== undefined) {
+        await ctx.db.patch("campaigns", campaign._id, { returned: campaign.returned + 1 });
+      }
+    }
   }
 }

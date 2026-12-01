@@ -41,7 +41,7 @@ export function Wallet({ customer, initialCards, joinId, cardId }: {
   /** The card a tapped notification is about. */
   cardId: string | null;
 }) {
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated, isLoading } = useConvexAuth();
   const liveViewer = useQuery(api.users.viewer, isAuthenticated ? {} : "skip");
   const liveCustomer: Customer = liveViewer?.role === "client"
     ? { name: liveViewer.name, email: liveViewer.email, phone: liveViewer.phone }
@@ -50,7 +50,7 @@ export function Wallet({ customer, initialCards, joinId, cardId }: {
   const cards = useQuery(api.clients.memberships.mine, isAuthenticated ? {} : "skip") ?? initialCards;
   const join = useMutation(api.clients.memberships.join);
   const push = usePush();
-  const location = useLocation();
+  const location = useLocation(push.account);
   const leave = useMutation(api.clients.memberships.leave);
   const [view, setView] = useState<View>("cards");
   // The open card, and where it sat in the list if it was opened from there.
@@ -64,6 +64,13 @@ export function Wallet({ customer, initialCards, joinId, cardId }: {
   const lastView = useRef<View>("cards");
   const [qrId, setQrId] = useState<string>();
   const [scanning, setScanning] = useState(false);
+  const [alertsWelcomeOpen, setAlertsWelcomeOpen] = useState(false);
+
+  useEffect(() => {
+    if ((!isLoading && !isAuthenticated) || liveViewer === null) {
+      window.location.replace("/clientes?tab=login");
+    }
+  }, [isLoading, isAuthenticated, liveViewer]);
   const [notice, setNotice] = useState<{ text: string; error?: boolean; leaving?: boolean }>();
   const [seenStamps, setSeenStamps] = useState(() => new Map(cards.map((card) => [card.membershipId, card.stamps])));
   const [seenPrizes, setSeenPrizes] = useState(() => new Map(cards.map((card) => [card.membershipId, card.history.at(0)?.id])));
@@ -97,6 +104,8 @@ export function Wallet({ customer, initialCards, joinId, cardId }: {
     const from = visibleRect(list?.querySelector(`[data-card="${membershipId}"]`)?.closest(".wallet-item")?.querySelector(".business-card"));
     // Hiding the list forgets its scroll position, so keep it for the way back.
     if (list?.offsetParent) listScroll.current = list.scrollTop;
+    setQrId(undefined);
+    setScanning(false);
     setIntro(false);
     setView("cards");
     setOpen({ id: membershipId, from });
@@ -274,9 +283,9 @@ export function Wallet({ customer, initialCards, joinId, cardId }: {
           void addCard(organizationId);
           return null;
         }} />
-      <AlertsWelcome push={push} quiet={scanning || qrId !== undefined} />
-      <LocationWelcome location={location} push={push} quiet={scanning || qrId !== undefined || cards.length === 0} />
-      <QrDialog card={cards.find((card) => card.membershipId === qrId)} customer={customer} onClose={() => setQrId(undefined)} />
+      <AlertsWelcome push={push} quiet={scanning || qrId !== undefined} onOpenChange={setAlertsWelcomeOpen} />
+      <LocationWelcome location={location} push={push} quiet={scanning || qrId !== undefined || alertsWelcomeOpen || cards.length === 0} />
+      <QrDialog card={cards.find((card) => card.membershipId === qrId)} customer={liveCustomer} onClose={() => setQrId(undefined)} />
 
       <div className="wallet-toast-region" role="status">
         {notice && (

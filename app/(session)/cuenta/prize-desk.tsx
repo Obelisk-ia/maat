@@ -57,6 +57,22 @@ function Confirm({ title, description, action, busyAction, open, onOpenChange, o
  * The prize side of a customer's card at the kiosk: the next prize to hand over, or a new card
  * when a full one has nothing left.
  */
+type ConfirmState =
+  | {
+      kind: "prize";
+      prizeId: string;
+      prizeName: string;
+      restarts: boolean;
+      stamps: number;
+      completedCards: number;
+      code: string;
+    }
+  | {
+      kind: "card";
+      stamps: number;
+      completedCards: number;
+    };
+
 export function PrizeDesk({ card, match, progress, onScan, onDone, onError }: {
   card: CardDetails;
   match: Match;
@@ -67,7 +83,9 @@ export function PrizeDesk({ card, match, progress, onScan, onDone, onError }: {
 }) {
   const deliver = useMutation(api.staff.prizes.deliver);
   const startNewCard = useMutation(api.staff.prizes.startNewCard);
-  const [confirming, setConfirming] = useState<"prize" | "card">();
+  // Freeze the target prize/counts when opening the confirmation dialog so a concurrent delivery
+  // at another register can never silently swap the prize under the staff member's finger.
+  const [confirming, setConfirming] = useState<ConfirmState>();
   const { ready, stamps, total } = progress;
   const prize = ready[0];
 
@@ -80,6 +98,9 @@ export function PrizeDesk({ card, match, progress, onScan, onDone, onError }: {
         ? error.data : "No pudimos guardar el cambio. Intenta de nuevo.");
     }
   }
+
+  const prizeConfirm = confirming?.kind === "prize" ? confirming : null;
+  const cardConfirm = confirming?.kind === "card" ? confirming : null;
 
   if (prize) {
     const { code } = match;
@@ -96,20 +117,44 @@ export function PrizeDesk({ card, match, progress, onScan, onDone, onError }: {
         </div>
         {code ? (
           <>
-            <Button type="button" size="lg" onClick={() => setConfirming("prize")}>
+            <Button
+              type="button"
+              size="lg"
+              onClick={() => setConfirming({
+                kind: "prize",
+                prizeId: prize.id,
+                prizeName: prize.name,
+                restarts,
+                stamps: match.stamps,
+                completedCards: match.completedCards,
+                code,
+              })}
+            >
               <Gift aria-hidden="true" /> Entregar premio
             </Button>
-            <Confirm open={confirming === "prize"} onOpenChange={(open) => setConfirming(open ? "prize" : undefined)}
-              title={`¿Entregar ${prize.name}?`} description={`Para ${match.customerName}. No se puede deshacer.`}
-              action="Sí, entregar" busyAction="Entregando…"
+            <Confirm
+              open={prizeConfirm !== null}
+              onOpenChange={(open) => { if (!open) setConfirming(undefined); }}
+              title={`¿Entregar ${prizeConfirm?.prizeName ?? prize.name}?`}
+              description={`Para ${match.customerName}. No se puede deshacer.`}
+              action="Sí, entregar"
+              busyAction="Entregando…"
               onConfirm={() => attempt(async () => {
-                const { restartedCard } = await deliver({ membershipId: match.membershipId, prizeId: prize.id, cardCode: code });
-                return `Entregaste ${prize.name}. ${restartedCard ? "Empezó una tarjeta nueva." : "Quedó registrado a tu nombre."}`;
-              })}>
+                if (!prizeConfirm) return "";
+                const { restartedCard } = await deliver({
+                  membershipId: match.membershipId,
+                  prizeId: prizeConfirm.prizeId,
+                  cardCode: prizeConfirm.code,
+                  expectedStamps: prizeConfirm.stamps,
+                  expectedCompletedCards: prizeConfirm.completedCards,
+                });
+                return `Entregaste ${prizeConfirm.prizeName}. ${restartedCard ? "Empezó una tarjeta nueva." : "Quedó registrado a tu nombre."}`;
+              })}
+            >
               <p>
-                {restarts
+                {(prizeConfirm?.restarts ?? restarts)
                   ? `Es el último premio: la tarjeta del cliente vuelve a 0 ${stampWord(0, card)}.`
-                  : `El cliente conserva sus ${stamps} ${stampWord(stamps, card)}.`}
+                  : `El cliente conserva sus ${prizeConfirm?.stamps ?? stamps} ${stampWord(prizeConfirm?.stamps ?? stamps, card)}.`}
               </p>
             </Confirm>
           </>
@@ -133,15 +178,34 @@ export function PrizeDesk({ card, match, progress, onScan, onDone, onError }: {
         <span>Tarjeta completa</span>
         <strong>No quedan premios por entregar</strong>
       </div>
-      <Button type="button" size="lg" onClick={() => setConfirming("card")}>Empezar tarjeta nueva</Button>
-      <Confirm open={confirming === "card"} onOpenChange={(open) => setConfirming(open ? "card" : undefined)}
+      <Button
+        type="button"
+        size="lg"
+        onClick={() => setConfirming({
+          kind: "card",
+          stamps: match.stamps,
+          completedCards: match.completedCards,
+        })}
+      >
+        Empezar tarjeta nueva
+      </Button>
+      <Confirm
+        open={cardConfirm !== null}
+        onOpenChange={(open) => { if (!open) setConfirming(undefined); }}
         title="¿Empezar una tarjeta nueva?"
         description={`La tarjeta de ${match.customerName} vuelve a 0 ${stampWord(0, card)}. No se puede deshacer.`}
-        action="Sí, empezar" busyAction="Guardando…"
+        action="Sí, empezar"
+        busyAction="Guardando…"
         onConfirm={() => attempt(async () => {
-          await startNewCard({ membershipId: match.membershipId });
+          if (!cardConfirm) return "";
+          await startNewCard({
+            membershipId: match.membershipId,
+            expectedStamps: cardConfirm.stamps,
+            expectedCompletedCards: cardConfirm.completedCards,
+          });
           return "Empezó una tarjeta nueva.";
-        })} />
+        })}
+      />
     </div>
   );
 }

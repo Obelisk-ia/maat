@@ -63,6 +63,9 @@ export const createUser = internalMutation({
         const inviteCode = formatInviteCode(args.inviteCode ?? "");
         const organization = inviteCode && await findByInviteCode(ctx, inviteCode);
         if (!organization) throw new ConvexError("El código de invitación no es válido.");
+        if (!isOrganizationActive(organization)) {
+          throw new ConvexError("Este negocio todavía no está activo. Pídele al dueño que espere su activación.");
+        }
         account = { role: "staff", organizationId: organization._id };
         break;
       }
@@ -110,7 +113,7 @@ export const viewer = query({
       name, email, role: account.role, businessName: organization.name,
       active,
       organizationId: organization._id,
-      inviteCode: organization.inviteCode,
+      inviteCode: active ? organization.inviteCode : "",
       card: organization.card ? withPrizeIds(organization.card.details) : null,
       logoUrl: mediaUrl(organization.card?.logoId),
       backgroundUrl: mediaUrl(organization.card?.backgroundId),

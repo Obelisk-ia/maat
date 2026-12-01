@@ -3,7 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { maximumPasswordLength, minimumPasswordLength } from "../lib/registration";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalAction, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { createResetCodeForUser } from "./account";
 import { totalsOf } from "./organizationTotals";
 import { isOrganizationActive } from "./organizations";
@@ -35,6 +35,19 @@ export const emailExists = internalQuery({
   handler: async (ctx, { email }) => {
     const existing = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).first();
     return existing !== null;
+  },
+});
+
+export const markEmailVerified = internalMutation({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    const account = await ctx.db.query("authAccounts")
+      .withIndex("providerAndAccountId", (q) => q.eq("provider", "password").eq("providerAccountId", email))
+      .unique();
+    if (account && !account.emailVerified) {
+      await ctx.db.patch("authAccounts", account._id, { emailVerified: email });
+    }
+    return null;
   },
 });
 
@@ -74,24 +87,28 @@ export const createAdmin = internalAction({
         account: { role: "admin" },
       },
     });
+    // CLI-created admins must be able to sign in immediately without an email-verification round trip.
+    await ctx.runMutation(internal.admin.markEmailVerified, { email });
     return { userId: user._id as Id<"users">, email, name };
   },
 });
 
+const ADMIN_ORG_LIMIT = 500;
+
 /**
- * Lists every business with its owner, active status, staff count and active customer count.
- * Customers come from the running totals: reading every card here would rerun this list on every
- * stamp anywhere, and outgrow what one query may read.
+ * Lists businesses with their owner, active status, staff count and active customer count.
+ * Bounded so N+1 queries stay well within Convex's 4,096-query limit even as the platform grows.
  */
 export const listOrganizations = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, { limit }) => {
     await requireAdmin(ctx);
-    const organizations = await ctx.db.query("organizations").order("desc").collect();
+    const takeCount = Math.max(1, Math.min(ADMIN_ORG_LIMIT, Math.trunc(limit ?? ADMIN_ORG_LIMIT)));
+    const organizations = await ctx.db.query("organizations").order("desc").take(takeCount);
     return await Promise.all(organizations.map(async (organization) => {
       const members = await ctx.db.query("users")
         .withIndex("by_organization", (q) => q.eq("account.organizationId", organization._id))
-        .collect();
+        .take(200);
       const owner = members.find((member) => member.account.role === "owner") ?? null;
       const staffCount = members.filter((member) => member.account.role === "staff").length;
       const customerCount = (await totalsOf(ctx, organization._id))?.customers ?? 0;
@@ -126,9 +143,11 @@ export const setOrganizationActive = mutation({
       throw new ConvexError("No se encontró ese negocio.");
     }
     if (active && organization.active !== true) {
-      const owner = (await ctx.db.query("users")
-        .withIndex("by_organization", (q) => q.eq("account.organizationId", organizationId))
-        .collect()).find((member) => member.account.role === "owner");
+      const owner = await ctx.db.query("users")
+        .withIndex("by_organization_and_role", (q) =>
+          q.eq("account.organizationId", organizationId).eq("account.role", "owner"),
+        )
+        .first();
       if (owner && !await emailConfirmed(ctx, owner.email)) {
         throw new ConvexError("El dueño todavía no confirma su correo. Actívalo cuando lo confirme.");
       }
@@ -144,16 +163,24 @@ export const recordPayment = mutation({
     organizationId: v.id("organizations"),
     paidAt: v.optional(v.number()),
     note: v.optional(v.string()),
+    expectedPaymentCount: v.optional(v.number()),
   },
-  handler: async (ctx, { organizationId, paidAt, note }) => {
+  handler: async (ctx, { organizationId, paidAt, note, expectedPaymentCount }) => {
     const admin = await requireAdmin(ctx);
     const organization = await ctx.db.get("organizations", organizationId);
     if (!organization) {
       throw new ConvexError("No se encontró ese negocio.");
     }
+    const currentCount = organization.paymentCount ?? 0;
+    if (expectedPaymentCount !== undefined && currentCount !== expectedPaymentCount) {
+      throw new ConvexError("Otro administrador ya registró un pago para este negocio. Revisa el historial.");
+    }
     const effectivePaidAt = paidAt ?? Date.now();
     if (!Number.isFinite(effectivePaidAt) || effectivePaidAt <= 0) {
       throw new ConvexError("La fecha de pago no es válida.");
+    }
+    if (organization.lastPaidAt !== undefined && effectivePaidAt < organization.lastPaidAt) {
+      throw new ConvexError("La fecha de pago no puede ser anterior al último pago registrado.");
     }
     const trimmedNote = note?.trim();
     if (trimmedNote && trimmedNote.length > 200) {
@@ -167,7 +194,7 @@ export const recordPayment = mutation({
         ? Math.max(effectivePaidAt, organization.nextPaymentDueAt)
         : effectivePaidAt;
     const nextDueAt = baseTime + BILLING_CYCLE_MS;
-    const paymentCount = (organization.paymentCount ?? 0) + 1;
+    const paymentCount = currentCount + 1;
 
     await ctx.db.insert("organizationPayments", {
       organizationId,
@@ -178,7 +205,7 @@ export const recordPayment = mutation({
     });
 
     await ctx.db.patch("organizations", organizationId, {
-      lastPaidAt: effectivePaidAt,
+      lastPaidAt: organization.lastPaidAt !== undefined ? Math.max(organization.lastPaidAt, effectivePaidAt) : effectivePaidAt,
       nextPaymentDueAt: nextDueAt,
       paymentCount,
     });

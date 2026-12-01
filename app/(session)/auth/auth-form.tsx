@@ -38,14 +38,14 @@ function authError(error: unknown, mode: Mode, resetView: ResetView = "none") {
     const validation = error.message.match(/Uncaught ConvexError: ([^\n]+)/);
     if (validation) return validation[1];
     if (error.message.includes("already exists")) return "Ese correo ya tiene una cuenta. Inicia sesión.";
+    if ((resetView === "email-code" || resetView === "verify-email") &&
+        /Invalid code|InvalidAccountId|Could not verify code/.test(error.message)) {
+      return "El código es incorrecto o ya venció. Revisa el último correo o pide otro.";
+    }
     if (/InvalidAccountId|InvalidSecret|Invalid credentials/.test(error.message)) {
       return "El correo o la contraseña son incorrectos.";
     }
     if (/TooManyFailedAttempts/.test(error.message)) return "Demasiados intentos. Intenta más tarde.";
-  }
-  if ((resetView === "email-code" || resetView === "verify-email") && error instanceof Error &&
-      /Invalid code|InvalidAccountId|Could not verify code/.test(error.message)) {
-    return "El código es incorrecto o ya venció. Revisa el último correo o pide otro.";
   }
   if (resetView === "email-request") return "No pudimos enviar el código de recuperación. Intenta de nuevo.";
   if (resetView === "verify-email") return "No pudimos confirmar tu correo. Intenta de nuevo.";
@@ -79,8 +79,12 @@ export function AuthForm({ mode, initialRole, businessId }: {
   const client = role === "client";
 
   useEffect(() => {
-    if (!codeSentAt) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    if (!codeSentAt || Date.now() >= codeSentAt + resendWaitMs) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= codeSentAt + resendWaitMs) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
   }, [codeSentAt]);
 

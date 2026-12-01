@@ -79,22 +79,54 @@ export async function createResetCodeForUser(
   return { code, expiresAt };
 }
 
-// Codes emailed to one address in a day: to confirm it and to reset its password. Each new code
-// replaces the last one, so there's no gap enforced here (a refused send would leave none that works);
-// the screens make people wait a minute before asking again.
+// Codes emailed to one address in a day: to confirm it and to reset its password.
 const AUTH_EMAILS_PER_DAY = 8;
+const AUTH_EMAIL_COOLDOWN_MS = 45_000;
 
-/** Records a code email before it's sent, refusing it past the daily limit. */
+export const passwordAccountState = internalQuery({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    const account = await ctx.db.query("authAccounts")
+      .withIndex("providerAndAccountId", (q) => q.eq("provider", "password").eq("providerAccountId", email))
+      .unique();
+    if (account) {
+      return { exists: true, emailVerified: Boolean(account.emailVerified) };
+    }
+    const user = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).first();
+    return { exists: user !== null, emailVerified: false };
+  },
+});
+
+/** Records a code email before it's sent, refusing it past the cooldown or daily limit. */
 export const noteAuthEmail = internalMutation({
   args: { email: v.string() },
   handler: async (ctx, { email }) => {
     const now = Date.now();
     const sent = await ctx.db.query("resetEmails").withIndex("by_email", (q) => q.eq("email", email)).collect();
     for (const row of sent) if (now - row._creationTime >= DAY_MS) await ctx.db.delete("resetEmails", row._id);
-    if (sent.filter((row) => now - row._creationTime < DAY_MS).length >= AUTH_EMAILS_PER_DAY) {
+    const recent = sent.filter((row) => now - row._creationTime < DAY_MS);
+    if (recent.some((row) => now - row._creationTime < AUTH_EMAIL_COOLDOWN_MS)) {
+      throw new ConvexError("Espera un minuto antes de pedir otro código.");
+    }
+    if (recent.length >= AUTH_EMAILS_PER_DAY) {
       throw new ConvexError("Ya te enviamos varios códigos hoy. Usa el último que te llegó o intenta mañana.");
     }
     await ctx.db.insert("resetEmails", { email });
+    return null;
+  },
+});
+
+export const clearPasswordRateLimit = internalMutation({
+  args: { email: v.string() },
+  handler: async (ctx, { email }) => {
+    const account = await ctx.db.query("authAccounts")
+      .withIndex("providerAndAccountId", (q) => q.eq("provider", "password").eq("providerAccountId", email))
+      .unique();
+    if (!account) return null;
+    const limit = await ctx.db.query("authRateLimits")
+      .withIndex("identifier", (q) => q.eq("identifier", account._id))
+      .unique();
+    if (limit) await ctx.db.delete("authRateLimits", limit._id);
     return null;
   },
 });
@@ -143,6 +175,9 @@ export const changePassword = action({
       }
     } catch (error) {
       if (error instanceof ConvexError) throw error;
+      if (error instanceof Error && /TooManyFailedAttempts/i.test(error.message)) {
+        throw new ConvexError("Demasiados intentos. Intenta más tarde.");
+      }
       throw new ConvexError("Tu contraseña actual es incorrecta.");
     }
 
@@ -241,6 +276,11 @@ export const consumeResetCode = internalMutation({
   handler: async (ctx, { email, codeHash }): Promise<{ ok: true; userId: Id<"users"> } | { ok: false; locked?: true }> => {
     const user = await ctx.db.query("users").withIndex("email", (q) => q.eq("email", email)).first();
     if (!user) return { ok: false };
+    // Ensure the password credentials account exists before consuming any single-use code.
+    const passwordAccount = await ctx.db.query("authAccounts")
+      .withIndex("providerAndAccountId", (q) => q.eq("provider", "password").eq("providerAccountId", email))
+      .unique();
+    if (!passwordAccount) return { ok: false };
     const now = Date.now();
     const failures = await ctx.db.query("passwordResetFailures")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
@@ -318,15 +358,15 @@ export const resetPasswordWithCode = action({
     const codeHash = await sha256Hex(normalized);
     const result = await ctx.runMutation(internal.account.consumeResetCode, { email, codeHash });
     if (!result.ok) {
-      throw new ConvexError(result.locked
-        ? "Se intentaron demasiados códigos incorrectos para esta cuenta. Espera una hora e intenta de nuevo."
-        : "El código es incorrecto, ya fue usado o venció.");
+      // Same error for unknown emails, wrong/expired codes, and temporary lockouts so emails aren't enumerable.
+      throw new ConvexError("El código es incorrecto, ya fue usado, venció o excediste los intentos.");
     }
 
     await modifyAccountCredentials(ctx, {
       provider: "password",
       account: { id: email, secret: newPassword },
     });
+    await ctx.runMutation(internal.account.clearPasswordRateLimit, { email });
     await invalidateSessions(ctx, { userId: result.userId });
     return { ok: true };
   },

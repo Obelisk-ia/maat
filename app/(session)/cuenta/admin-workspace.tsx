@@ -7,7 +7,7 @@ import {
   CalendarClock, CheckCircle2, Copy, CreditCard, KeyRound, LogOut, MailWarning, Power, Search, ShieldCheck, XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Brand } from "@/app/brand";
 import { InstallApp } from "@/components/pwa/install-app";
 import { Button } from "@/components/ui/button";
@@ -99,10 +99,11 @@ function PaymentDialog({
   organization: OrganizationRow | null;
   onClose: () => void;
 }) {
+  const { isAuthenticated } = useConvexAuth();
   const recordPayment = useMutation(api.admin.recordPayment);
   const history = useQuery(
     api.admin.listOrganizationPayments,
-    organization ? { organizationId: organization.organizationId } : "skip",
+    isAuthenticated && organization ? { organizationId: organization.organizationId } : "skip",
   );
   const [dateValue, setDateValue] = useState(() => toDateInputValue(Date.now()));
   const [note, setNote] = useState("");
@@ -125,6 +126,7 @@ function PaymentDialog({
       await recordPayment({
         organizationId: organization.organizationId,
         paidAt: paidAtMs,
+        expectedPaymentCount: organization.paymentCount,
         ...(note.trim() ? { note: note.trim() } : {}),
       });
       onClose();
@@ -307,18 +309,26 @@ function AdminResetCodeDialog({
 }
 
 export function AdminWorkspace({ user }: { user: AdminUser }) {
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated, isLoading } = useConvexAuth();
   // Skipped while signed out (as when signing out), when the query would throw.
   const organizations = useQuery(api.admin.listOrganizations, isAuthenticated ? {} : "skip");
   const setOrganizationActive = useMutation(api.admin.setOrganizationActive);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [pendingId, setPendingId] = useState<Id<"organizations"> | null>(null);
-  const [paymentTarget, setPaymentTarget] = useState<OrganizationRow | null>(null);
+  const [paymentTargetId, setPaymentTargetId] = useState<Id<"organizations"> | null>(null);
   const [resetEmailTarget, setResetEmailTarget] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
   const [now] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) {
+      window.location.replace("/auth?tab=login");
+    }
+  }, [isLoading, isAuthenticated]);
+
+  const paymentTarget = organizations?.find((org) => org.organizationId === paymentTargetId) ?? null;
 
   const counts = useMemo(() => {
     const list = organizations ?? [];
@@ -542,7 +552,7 @@ export function AdminWorkspace({ user }: { user: AdminUser }) {
                       type="button"
                       variant={payment.kind === "overdue" || payment.kind === "due-soon" ? "default" : "outline"}
                       disabled={busy}
-                      onClick={() => setPaymentTarget(org)}
+                      onClick={() => setPaymentTargetId(org.organizationId)}
                     >
                       <CreditCard aria-hidden="true" />
                       {org.paymentCount === 0 ? "Registrar primer pago" : "Confirmar pago"}
@@ -582,9 +592,9 @@ export function AdminWorkspace({ user }: { user: AdminUser }) {
       </main>
 
       <PaymentDialog
-        key={paymentTarget?.organizationId ?? "closed"}
+        key={paymentTargetId ?? "closed"}
         organization={paymentTarget}
-        onClose={() => setPaymentTarget(null)}
+        onClose={() => setPaymentTargetId(null)}
       />
 
       <AdminResetCodeDialog

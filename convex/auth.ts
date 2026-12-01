@@ -86,40 +86,66 @@ const ConfirmEmail = Email({
   },
 });
 
+const BasePassword = Password({
+  reset: PasswordResetEmail,
+  verify: ConfirmEmail,
+  profile(params): Record<string, Value> & { email: string } {
+    const email = text(params.email).trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new ConvexError("Escribe un correo electrónico válido.");
+    }
+    if (params.flow !== "signUp") return { email };
+    const role = text(params.role);
+    return {
+      email,
+      // Customers sign up at the counter and go straight in: their account starts out "confirmed",
+      // so Convex Auth doesn't ask for a code. Owners and staff confirm, since their accounts run a
+      // business. A customer's email is still how they reset the password: someone with another
+      // person's address only makes an account that person can take over with a reset.
+      ...(role === "client" ? { emailVerified: true } : {}),
+      name: text(params.name),
+      role,
+      businessName: text(params.businessName),
+      inviteCode: text(params.inviteCode),
+      phone: text(params.phone),
+    };
+  },
+  validatePasswordRequirements(password) {
+    if (typeof password !== "string" || password.length < minimumPasswordLength ||
+        password.length > maximumPasswordLength) {
+      throw new ConvexError(`Usa entre ${minimumPasswordLength} y ${maximumPasswordLength} caracteres para la contraseña.`);
+    }
+  },
+});
+
+const HardenedPassword: typeof BasePassword = {
+  ...BasePassword,
+  async authorize(params, ctx) {
+    const flow = text(params.flow);
+    const email = text(params.email).trim().toLowerCase();
+    if (flow === "signUp" && email) {
+      // Stock Password's signUp calls createAccount, which verifies an existing account's password
+      // without rate-limiting and signs the caller in if it matches. Block existing emails up front.
+      const existing = await ctx.runQuery(internal.account.passwordAccountState, { email });
+      if (existing.exists) {
+        throw new ConvexError("Ese correo ya tiene una cuenta. Inicia sesión.");
+      }
+    }
+    if (flow === "email-verification") {
+      // Only unverified accounts may trigger or complete email-verification (prevents OTP login,
+      // reset-code overwrites, and daily email quota exhaustion on already-verified accounts).
+      if (!email) throw new ConvexError("Escribe un correo electrónico válido.");
+      const existing = await ctx.runQuery(internal.account.passwordAccountState, { email });
+      if (!existing.exists || existing.emailVerified) {
+        throw new ConvexError("No pudimos confirmar este correo. Inicia sesión o revisa tu correo.");
+      }
+    }
+    return await BasePassword.authorize(params, ctx);
+  },
+};
+
 export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
-  providers: [
-    Password({
-      reset: PasswordResetEmail,
-      verify: ConfirmEmail,
-      profile(params): Record<string, Value> & { email: string } {
-        const email = text(params.email).trim().toLowerCase();
-        if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          throw new ConvexError("Escribe un correo electrónico válido.");
-        }
-        if (params.flow !== "signUp") return { email };
-        const role = text(params.role);
-        return {
-          email,
-          // Customers sign up at the counter and go straight in: their account starts out "confirmed",
-          // so Convex Auth doesn't ask for a code. Owners and staff confirm, since their accounts run a
-          // business. A customer's email is still how they reset the password: someone with another
-          // person's address only makes an account that person can take over with a reset.
-          ...(role === "client" ? { emailVerified: true } : {}),
-          name: text(params.name),
-          role,
-          businessName: text(params.businessName),
-          inviteCode: text(params.inviteCode),
-          phone: text(params.phone),
-        };
-      },
-      validatePasswordRequirements(password) {
-        if (typeof password !== "string" || password.length < minimumPasswordLength ||
-            password.length > maximumPasswordLength) {
-          throw new ConvexError(`Usa entre ${minimumPasswordLength} y ${maximumPasswordLength} caracteres para la contraseña.`);
-        }
-      },
-    }),
-  ],
+  providers: [HardenedPassword],
   callbacks: {
     async createOrUpdateUser(ctx, { existingUserId, profile }): Promise<Id<"users">> {
       if (existingUserId) return existingUserId;

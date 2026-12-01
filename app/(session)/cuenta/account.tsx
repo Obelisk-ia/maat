@@ -1,11 +1,11 @@
 "use client";
 
-import { useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { LogOut } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Brand } from "@/app/brand";
 import { InstallApp } from "@/components/pwa/install-app";
 import { Button } from "@/components/ui/button";
@@ -76,7 +76,16 @@ export function InactiveAccountNotice({ user }: { user: BusinessUser }) {
 
 /** Keeps owner/staff status reactive so admin activation or deactivation takes effect immediately. */
 export function BusinessAccountGate({ initialUser }: { initialUser: BusinessUser }) {
-  const liveUser = useQuery(api.users.viewer);
+  const { isAuthenticated, isLoading } = useConvexAuth();
+  const liveUser = useQuery(api.users.viewer, isAuthenticated ? {} : "skip");
+
+  useEffect(() => {
+    if ((!isLoading && !isAuthenticated) || liveUser === null) {
+      const loginPath = initialUser.role === "staff" ? "/auth?tab=login&role=staff" : "/auth?tab=login";
+      window.location.replace(loginPath);
+    }
+  }, [isLoading, isAuthenticated, liveUser, initialUser.role]);
+
   const current =
     liveUser && (liveUser.role === "owner" || liveUser.role === "staff")
       ? liveUser

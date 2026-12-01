@@ -15,31 +15,32 @@ export type CustomerLocation = {
   disable: () => Promise<void>;
 };
 
-const STORAGE_KEY = "maat:location:v1";
+const STORAGE_KEY_PREFIX = "maat:location:v1:";
 // Each report writes the customer's account and checks every business they follow, so they're
 // spaced out: never closer than a minute, then after moving MOVE_THRESHOLD_METERS or every 10 minutes.
 const MIN_REPORT_INTERVAL_MS = 60_000;
 const REPORT_INTERVAL_MS = 10 * 60_000;
 const MOVE_THRESHOLD_METERS = 50;
 
-function readPref(): "on" | "off" | null {
+function readPref(account: string): "on" | "off" | null {
   try {
-    const value = window.localStorage.getItem(STORAGE_KEY);
+    const value = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}${account}`);
     return value === "on" || value === "off" ? value : null;
   } catch {
     return null;
   }
 }
 
-function writePref(value: "on" | "off") {
+function writePref(account: string | undefined, value: "on" | "off") {
+  if (!account) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, value);
+    window.localStorage.setItem(`${STORAGE_KEY_PREFIX}${account}`, value);
   } catch {
     // Private browsing or full storage.
   }
 }
 
-export function useLocation(): CustomerLocation {
+export function useLocation(account: string | undefined): CustomerLocation {
   const { isAuthenticated } = useConvexAuth();
   const report = useMutation(api.clients.notifications.reportLocation);
   const clear = useMutation(api.clients.notifications.clearLocation);
@@ -63,11 +64,12 @@ export function useLocation(): CustomerLocation {
     try {
       await report(coords);
     } catch {
-      // Network hiccup; next position update or foreground open will retry.
+      // Restore previous marker so the next position update or foreground open retries immediately.
+      lastReported.current = prev;
     }
   }, [isAuthenticated, report]);
 
-  // Detect browser geolocation support and existing permission state on mount.
+  // Detect browser geolocation support and existing permission state once the signed-in account is known.
   useEffect(() => {
     let cancelled = false;
 
@@ -76,7 +78,8 @@ export function useLocation(): CustomerLocation {
         if (!cancelled) setState("unsupported");
         return;
       }
-      const pref = readPref();
+      if (!account) return;
+      const pref = readPref(account);
       if ("permissions" in navigator && typeof navigator.permissions.query === "function") {
         try {
           const result = await navigator.permissions.query({ name: "geolocation" });
@@ -102,7 +105,7 @@ export function useLocation(): CustomerLocation {
 
     void check();
     return () => { cancelled = true; };
-  }, []);
+  }, [account]);
 
   // While enabled, watch position and re-check when returning to the foreground.
   useEffect(() => {
@@ -120,6 +123,7 @@ export function useLocation(): CustomerLocation {
     const onError = (err: GeolocationPositionError) => {
       if (err.code === err.PERMISSION_DENIED) {
         setState("blocked");
+        void clear({}).catch(() => {});
       }
     };
 
@@ -143,7 +147,7 @@ export function useLocation(): CustomerLocation {
       navigator.geolocation.clearWatch(watchId);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [isAuthenticated, state, sendPosition]);
+  }, [isAuthenticated, state, sendPosition, clear]);
 
   const enable = useCallback(async () => {
     if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
@@ -155,7 +159,7 @@ export function useLocation(): CustomerLocation {
     await new Promise<void>((resolve) => {
       navigator.geolocation.getCurrentPosition(
         async (position) => {
-          writePref("on");
+          writePref(account, "on");
           setState("on");
           await sendPosition(
             { lat: position.coords.latitude, lng: position.coords.longitude },
@@ -177,12 +181,12 @@ export function useLocation(): CustomerLocation {
         { enableHighAccuracy: true, timeout: 12_000, maximumAge: 60_000 },
       );
     });
-  }, [sendPosition]);
+  }, [account, sendPosition]);
 
   const disable = useCallback(async () => {
     setBusy(true);
     setError("");
-    writePref("off");
+    writePref(account, "off");
     lastReported.current = null;
     setState("off");
     try {
@@ -192,7 +196,7 @@ export function useLocation(): CustomerLocation {
     } finally {
       setBusy(false);
     }
-  }, [clear]);
+  }, [account, clear]);
 
   return { state, busy, error, enable, disable };
 }

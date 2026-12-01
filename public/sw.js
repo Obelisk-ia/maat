@@ -46,14 +46,19 @@ self.addEventListener("push", (event) => {
 
 /** Shows a notification's page: in a window that's already open, or a new one. Only our own pages. */
 async function showPage(wanted) {
-  const target = new URL(typeof wanted === "string" ? wanted : "/cuenta", self.location.origin);
+  const target = new URL(typeof wanted === "string" && wanted ? wanted : "/cuenta", self.location.origin);
   const path = target.origin === self.location.origin ? target.pathname + target.search : "/cuenta";
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const open = windows.find((client) => client.visibilityState === "visible") ?? windows[0];
   if (!open) return self.clients.openWindow(path);
+  await open.focus().catch(() => {});
+  // Offline fallback windows have no React listener, so navigate directly.
+  if (new URL(open.url).pathname === OFFLINE_PAGE && typeof open.navigate === "function") {
+    await open.navigate(path).catch(() => {});
+    return;
+  }
   // The page decides whether it can show this without reloading.
   open.postMessage({ type: "maat:open", url: path });
-  await open.focus().catch(() => {});
 }
 
 self.addEventListener("notificationclick", (event) => {

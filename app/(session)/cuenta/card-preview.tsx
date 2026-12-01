@@ -29,6 +29,11 @@ export function CardPreview({ card, logo, background, stampLogo, cover, mode, on
 } & CardArt) {
   const [stampCount, setStampCount] = useState<number>();
   const [celebrationRun, setCelebrationRun] = useState(0);
+  const [seenMode, setSeenMode] = useState(mode);
+  if (mode !== seenMode) {
+    setSeenMode(mode);
+    if (celebrationRun !== 0) setCelebrationRun(0);
+  }
   const { total } = cardProgress(card, 0);
   const stamps = Math.min(stampCount ?? Math.max(0, total - 3), total);
   const { goals, ready } = cardProgress(card, stamps);
