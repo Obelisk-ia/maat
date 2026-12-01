@@ -112,6 +112,10 @@ export function AuthForm({ mode, initialRole, businessId }: {
       setError("Escribe un número válido de 10 dígitos o incluye el prefijo internacional.");
       return;
     }
+    if (signup && String(data.get("termsAccepted") ?? "") !== "true") {
+      setError("Debes aceptar los términos y condiciones para crear la cuenta.");
+      return;
+    }
 
     setPending(true);
     data.set("flow", signup ? "signUp" : "signIn");
@@ -422,6 +426,34 @@ export function AuthForm({ mode, initialRole, businessId }: {
           autoComplete={signup ? "new-password" : "current-password"} maxLength={maximumPasswordLength}
           minLength={signup ? minimumPasswordLength : undefined}
           placeholder={signup ? `Mínimo ${minimumPasswordLength} caracteres` : "••••••••"} />
+        {signup && (
+          <div className="terms-accept">
+            <input
+              id="terms-accept"
+              name="termsAccepted"
+              type="checkbox"
+              value="true"
+              onChange={() => { if (error) setError(""); }}
+            />
+            <label htmlFor="terms-accept" className="terms-accept-label">
+              {client ? (
+                <>
+                  Al crear una cuenta, acepto los{" "}
+                  <Link href="/terminos-y-condiciones#parte-b" target="_blank" rel="noopener noreferrer">
+                    Términos y Condiciones de usuarios/clientes (Parte B)
+                  </Link>.
+                </>
+              ) : (
+                <>
+                  Al crear una cuenta de negocio, acepto los{" "}
+                  <Link href="/terminos-y-condiciones#parte-a" target="_blank" rel="noopener noreferrer">
+                    Términos y Condiciones de dueños de locales (Parte A)
+                  </Link>.
+                </>
+              )}
+            </label>
+          </div>
+        )}
         {error && <p className="field-error" role="alert">{error}</p>}
         <button type="submit" className="btn-submit" disabled={pending || isAuthenticated || isLoading}>
           {pending || isAuthenticated ? "Conectando…" : submitLabel}
@@ -440,16 +472,14 @@ export function AuthForm({ mode, initialRole, businessId }: {
         </div>
       )}
 
-      {!client && (
-        <div className="quick-links">
+      <div className="quick-links">
+        {!client ? (
           <Link href={signup ? "/clientes" : "/clientes?tab=login"}>Acceso para clientes</Link>
-        </div>
-      )}
-      {client && (
-        <div className="quick-links">
+        ) : (
           <Link href="/auth?tab=login">¿Tienes un negocio? Acceso dueño / staff</Link>
-        </div>
-      )}
+        )}
+        <Link href="/terminos-y-condiciones">Términos y Condiciones</Link>
+      </div>
     </>
   );
 

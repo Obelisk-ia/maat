@@ -96,8 +96,13 @@ const BasePassword = Password({
     }
     if (params.flow !== "signUp") return { email };
     const role = text(params.role);
+    // Sign-up without explicit acceptance of the terms is never allowed.
+    if (params.termsAccepted !== true && text(params.termsAccepted) !== "true") {
+      throw new ConvexError("Debes aceptar los términos y condiciones para crear la cuenta.");
+    }
     return {
       email,
+      termsAccepted: true,
       // Customers sign up at the counter and go straight in: their account starts out "confirmed",
       // so Convex Auth doesn't ask for a code. Owners and staff confirm, since their accounts run a
       // business. A customer's email is still how they reset the password: someone with another
@@ -165,6 +170,7 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         businessName: text(profile.businessName),
         inviteCode: text(profile.inviteCode),
         phone: text(profile.phone),
+        termsAccepted: profile.termsAccepted === true,
       });
     },
   },
