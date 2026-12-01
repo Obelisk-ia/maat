@@ -1,7 +1,10 @@
 "use client";
 
 import { useConvex } from "convex/react";
-import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
+import {
+  getFunctionName, makeFunctionReference,
+  type FunctionArgs, type FunctionReference, type FunctionReturnType,
+} from "convex/server";
 import { useEffect, useState } from "react";
 
 /**
@@ -15,18 +18,22 @@ export function useSnapshot<Query extends FunctionReference<"query">>(
   version: number,
 ): FunctionReturnType<Query> | undefined {
   const convex = useConvex();
-  const key = args === "skip" ? null : JSON.stringify(args);
+  // Convex's `api` proxy returns a new object on every access; key the effect by its stable name.
+  const queryName = getFunctionName(query);
+  const argsKey = args === "skip" ? null : JSON.stringify(args);
+  const key = argsKey === null ? null : `${queryName}:${argsKey}`;
   const [result, setResult] = useState<{ key: string; data?: FunctionReturnType<Query>; error?: unknown }>();
 
   useEffect(() => {
-    if (key === null) return;
+    if (argsKey === null || key === null) return;
     let current = true;
-    convex.query(query, JSON.parse(key) as FunctionArgs<Query>).then(
+    const ref = makeFunctionReference<"query", FunctionArgs<Query>, FunctionReturnType<Query>>(queryName);
+    convex.query(ref, JSON.parse(argsKey) as FunctionArgs<Query>).then(
       (data) => { if (current) setResult({ key, data }); },
       (error: unknown) => { if (current) setResult({ key, error }); },
     );
     return () => { current = false; };
-  }, [convex, query, key, version]);
+  }, [convex, queryName, argsKey, key, version]);
 
   if (result?.key !== key) return undefined;
   if (result.error) throw result.error;

@@ -72,7 +72,7 @@ export function Dashboard({ onEditCard }: { onEditCard: () => void }) {
             </div>
           )}
           <p className="dashboard-refresh" role="status">
-            Actualizado a las {time.format(at)}
+            Actualizado a las <span suppressHydrationWarning>{time.format(at)}</span>
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               <RefreshCw aria-hidden="true" /> Actualizar
             </Button>
