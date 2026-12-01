@@ -201,6 +201,12 @@
     line-height: 1.38;
   }
 
+  /* Terms acceptance */
+  .terms-accept { display: flex; align-items: flex-start; gap: 10px; margin: 2px 0 18px; }
+  .terms-accept input { margin-top: 2px; flex: none; width: 18px; height: 18px; accent-color: var(--accent-navy); cursor: pointer; }
+  .terms-accept-label { font-size: 13px; line-height: 1.5; color: var(--ink-secondary); cursor: pointer; }
+  .terms-accept-label a { color: var(--accent-navy); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+
   /* Form Controls */
   .field-group { margin-bottom: 16px; }
 

@@ -23,6 +23,9 @@ export default defineSchema({
       lng: v.number(),
       updatedAt: v.number(),
     })),
+    // Constancia de aceptacion de los Terminos y Condiciones al crear la cuenta.
+    termsAcceptedAt: v.optional(v.number()),
+    termsAcceptedVersion: v.optional(v.string()),
   })
     .index("email", ["email"])
     .index("phone", ["phone"])

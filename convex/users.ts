@@ -3,6 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { mediaUrl } from "../lib/media-url";
 import { withPrizeIds } from "../lib/prizes";
 import { normalizePhone } from "../lib/registration";
+import { TERMS_VERSION } from "../lib/terms";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, query } from "./_generated/server";
 import { findByInviteCode, formatInviteCode, generateInviteCode, isOrganizationActive } from "./organizations";
@@ -37,8 +38,12 @@ export const createUser = internalMutation({
     businessName: v.optional(v.string()),
     inviteCode: v.optional(v.string()),
     phone: v.optional(v.string()),
+    termsAccepted: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
+    if (!args.termsAccepted) {
+      throw new ConvexError("Debes aceptar los términos y condiciones para crear la cuenta.");
+    }
     const name = args.name.trim();
     if (name.length < 2 || name.length > 100) {
       throw new ConvexError("Escribe un nombre de 2 a 100 caracteres.");
@@ -83,7 +88,13 @@ export const createUser = internalMutation({
         throw new ConvexError("Selecciona un tipo de cuenta.");
     }
 
-    return await ctx.db.insert("users", { name, email: args.email, account });
+    return await ctx.db.insert("users", {
+      name,
+      email: args.email,
+      account,
+      termsAcceptedAt: Date.now(),
+      termsAcceptedVersion: TERMS_VERSION,
+    });
   },
 });
 

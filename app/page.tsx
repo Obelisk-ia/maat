@@ -209,6 +209,7 @@ export default function LandingPage() {
             <div className="od-cluster" style={{ "--od-gap": "18px" } as CSSProperties}>
               <Link href="/auth?tab=login" style={{ color: "inherit", textDecoration: "none" }}>Iniciar sesión</Link>
               <Link href="/auth?tab=signup" style={{ color: "inherit", textDecoration: "none" }}>Crear cuenta</Link>
+              <Link href="/terminos-y-condiciones" style={{ color: "inherit", textDecoration: "none" }}>Términos y Condiciones</Link>
               <Link href="/cuenta" style={{ color: "inherit", textDecoration: "none" }}>Ir a la app</Link>
             </div>
           </div>
