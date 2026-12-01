@@ -101,10 +101,17 @@ function OwnerSidebar({ user, view, onView }: { user: Owner; view: View; onView:
 export function OwnerWorkspace({ user }: { user: Owner }) {
   // A new business designs its card first; after that, the owner lands on the numbers.
   const [view, setView] = useState<View>(() => user.card ? "dashboard" : "tarjeta");
+  // Keep stateful tabs mounted once opened, without eagerly building hidden canvases on initial load.
+  const [visited, setVisited] = useState<ReadonlySet<View>>(() => new Set([user.card ? "dashboard" : "tarjeta"]));
+
+  function selectView(next: View) {
+    setView(next);
+    setVisited((current) => current.has(next) ? current : new Set([...current, next]));
+  }
 
   return (
     <SidebarProvider className="owner-workspace">
-      <OwnerSidebar user={user} view={view} onView={setView} />
+      <OwnerSidebar user={user} view={view} onView={selectView} />
       <SidebarInset className="owner-main min-w-0">
         <div aria-hidden="true" className="owner-relief">
           <Image src="/maat/maat.webp" width={1600} height={900} sizes="(max-width: 900px) 80vw, 900px" alt="" loading="eager" />
@@ -116,7 +123,7 @@ export function OwnerWorkspace({ user }: { user: Owner }) {
           <InstallApp className="owner-toolbar-install" />
         </header>
         <div className="owner-content">
-          {view === "dashboard" && <Dashboard onEditCard={() => setView("tarjeta")} />}
+          {view === "dashboard" && <Dashboard onEditCard={() => selectView("tarjeta")} />}
           {view === "ajustes" && <RewardSettings />}
           {view === "avisos" && <Campaigns />}
           {/* Unmounted when away, so no customer stays on screen. */}
@@ -129,18 +136,24 @@ export function OwnerWorkspace({ user }: { user: Owner }) {
               <StampStation />
             </>
           )}
-          <div hidden={view !== "tarjeta"}>
-            <CardStudio initial={user.card ?? defaultBusinessCard(user.businessName)}
-              logoUrl={user.logoUrl} backgroundUrl={user.backgroundUrl}
-              stampLogoUrl={user.stampLogoUrl} coverUrl={user.coverUrl} hasSavedCard={user.card !== null} />
-          </div>
-          <div hidden={view !== "qr"}>
-            <QrStudio organizationId={user.organizationId} cardLogoUrl={user.logoUrl}
-              card={user.card ?? defaultBusinessCard(user.businessName)} />
-          </div>
-          <div hidden={view !== "equipo"}>
-            <TeamInvite inviteCode={user.inviteCode} />
-          </div>
+          {visited.has("tarjeta") && (
+            <div hidden={view !== "tarjeta"}>
+              <CardStudio initial={user.card ?? defaultBusinessCard(user.businessName)}
+                logoUrl={user.logoUrl} backgroundUrl={user.backgroundUrl}
+                stampLogoUrl={user.stampLogoUrl} coverUrl={user.coverUrl} hasSavedCard={user.card !== null} />
+            </div>
+          )}
+          {visited.has("qr") && (
+            <div hidden={view !== "qr"}>
+              <QrStudio organizationId={user.organizationId} cardLogoUrl={user.logoUrl}
+                card={user.card ?? defaultBusinessCard(user.businessName)} />
+            </div>
+          )}
+          {visited.has("equipo") && (
+            <div hidden={view !== "equipo"}>
+              <TeamInvite inviteCode={user.inviteCode} />
+            </div>
+          )}
         </div>
       </SidebarInset>
     </SidebarProvider>
