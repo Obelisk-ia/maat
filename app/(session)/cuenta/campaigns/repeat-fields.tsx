@@ -18,7 +18,8 @@ export function RepeatFields({ rule, onChange }: { rule: Rule; onChange: (values
   const every = rule.repeatEveryDays ?? startingRepeat.repeatEveryDays;
   // Chosen once, so typing "7" days doesn't turn into "1" week under the owner's fingers.
   const [unit, setUnit] = useState<Unit>(every % 7 === 0 ? "weeks" : "days");
-  const count = every / units[unit].size;
+  const activeUnit: Unit = unit === "weeks" && every % 7 !== 0 ? "days" : unit;
+  const count = every / units[activeUnit].size;
 
   function changeUnit(next: Unit) {
     setUnit(next);
@@ -44,9 +45,9 @@ export function RepeatFields({ rule, onChange }: { rule: Rule; onChange: (values
       {repeats && (
         <>
           <div className="campaign-every">
-            <NumberField label="Repetir cada" value={count} max={unit === "weeks" ? 52 : 365}
-              onChange={(value) => onChange({ repeatEveryDays: value * units[unit].size })} />
-            <select aria-label="Unidad de la repetición" value={unit} onChange={(event) => changeUnit(event.target.value as Unit)}>
+            <NumberField label="Repetir cada" value={count} max={activeUnit === "weeks" ? 52 : 365}
+              onChange={(value) => onChange({ repeatEveryDays: value * units[activeUnit].size })} />
+            <select aria-label="Unidad de la repetición" value={activeUnit} onChange={(event) => changeUnit(event.target.value as Unit)}>
               {(Object.keys(units) as Unit[]).map((option) => <option key={option} value={option}>{units[option].label}</option>)}
             </select>
           </div>

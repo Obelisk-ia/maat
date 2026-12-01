@@ -10,28 +10,47 @@ import {
 import { dayKey, hourOf } from "../lib/stamp-day";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
-import { locationOf } from "./customerLocations";
+import { isFreshLocation, locationOf } from "./customerLocations";
+import { isWebPushConfigured } from "./notifications";
 import { cardOf, isOrganizationActive } from "./organizations";
-import { batchSize, daysAway, devicesFor, recentLog, sendToCard } from "./reminderSend";
+import { batchSize, daysAway, devicesFor, recentLog, sendToCard, sentOnDay } from "./reminderSend";
 
-/** Runs every hour: starts each business's reminders once its hour has come. */
+const PLAN_BATCH_SIZE = 50;
+
+/** Runs every hour in paginated batches so platform growth never hits Convex's 1,000-schedule cap. */
 export const tick = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+  args: { paginationOpts: v.optional(paginationOptsValidator) },
+  handler: async (ctx, { paginationOpts }) => {
     // Without keys nothing could be sent, and recording it would use up the reminder.
-    if (!process.env.VAPID_PRIVATE_KEY) return null;
+    if (!isWebPushConfigured()) return null;
     const now = Date.now();
     const today = dayKey(now);
     const hour = hourOf(now);
     if (hour > lastSendHour) return null;
-    // One row per business with reminders.
-    for (const plan of await ctx.db.query("reminderPlans").collect()) {
-      if (hour < plan.sendHour || plan.lastRunDay === today || !plan.rules.some((rule) => rule.enabled)) continue;
+
+    const page = await ctx.db.query("reminderPlans")
+      .paginate(paginationOpts ?? { numItems: PLAN_BATCH_SIZE, cursor: null });
+    let scheduled = 0;
+    for (const plan of page.page) {
+      if (
+        hour < plan.sendHour ||
+        plan.lastRunDay === today ||
+        plan.skipUntilDay === today ||
+        !plan.rules.some((rule) => rule.enabled)
+      ) {
+        continue;
+      }
       const organization = await ctx.db.get("organizations", plan.organizationId);
       if (!organization || !isOrganizationActive(organization)) continue;
-      await ctx.db.patch("reminderPlans", plan._id, { lastRunDay: today });
-      await ctx.scheduler.runAfter(0, internal.reminders.runPlan, {
+      await ctx.db.patch("reminderPlans", plan._id, { lastRunDay: today, skipUntilDay: undefined });
+      await ctx.scheduler.runAfter(scheduled * 150, internal.reminders.runPlan, {
         planId: plan._id, paginationOpts: { numItems: batchSize, cursor: null },
+      });
+      scheduled++;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.reminders.tick, {
+        paginationOpts: { numItems: PLAN_BATCH_SIZE, cursor: page.continueCursor },
       });
     }
     return null;
@@ -46,9 +65,9 @@ export const runPlan = internalMutation({
     if (!plan || !organization || !isOrganizationActive(organization)) return null;
     const card = cardOf(organization);
     const rules = plan.rules.filter((rule) => rule.enabled).sort(byPriority);
-    const today = dayKey(Date.now());
+    const today = plan.lastRunDay ?? dayKey(Date.now());
     const page = await ctx.db.query("memberships")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+      .withIndex("by_organization_and_leftAt", (q) => q.eq("organizationId", organization._id).eq("leftAt", undefined))
       .paginate(paginationOpts);
 
     for (const membership of page.page) {
@@ -67,7 +86,7 @@ export const runPlan = internalMutation({
       await sendToCard(ctx, membership, {
         title: card.displayName,
         body: renderMessage(rule.message, messageValues(rule.type, progress, name, card.displayName)),
-      }, { ruleId: rule.id, ruleType: rule.type, ruleDays: rule.days, absence }, log, devices);
+      }, { ruleId: rule.id, ruleType: rule.type, ruleDays: rule.days, absence }, log, devices, today);
     }
 
     if (!page.isDone) {
@@ -85,35 +104,46 @@ export const runCampaign = internalMutation({
     const campaign = await ctx.db.get("campaigns", campaignId);
     if (!campaign || campaign.status === "cancelled" || campaign.status === "sent") return null;
     const organization = await ctx.db.get("organizations", campaign.organizationId);
-    if (!organization || !isOrganizationActive(organization)) return null;
+    if (!organization || !isOrganizationActive(organization)) {
+      // Cancel instead of leaving the campaign stuck in "scheduled"/"sending" if reactivated later.
+      await ctx.db.patch("campaigns", campaignId, { status: "cancelled" });
+      return null;
+    }
     const card = cardOf(organization);
-    // Who's included is decided now, at the time of sending.
-    const today = dayKey(Date.now());
+    // Use the campaign's scheduled day consistently across every batch even if sending spans midnight.
+    const today = campaign.day;
+    const now = Date.now();
     const target: Audience = campaign.audience;
     const page = await ctx.db.query("memberships")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+      .withIndex("by_organization_and_leftAt", (q) => q.eq("organizationId", organization._id).eq("leftAt", undefined))
       .paginate(paginationOpts);
 
     let { matched, queued } = campaign;
     const nearbyRadius = target.radiusMeters ?? organization.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters;
     for (const membership of page.page) {
-      if (membership.leftAt !== undefined) continue;
       const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
-      const customer = await ctx.db.get("users", membership.clientId);
       if (target.type === "nearby") {
         const location = organization.location && await locationOf(ctx, membership.clientId);
-        if (!organization.location || !location || distanceMeters(organization.location, location) > nearbyRadius) continue;
+        if (
+          !organization.location ||
+          !isFreshLocation(location, now) ||
+          distanceMeters(organization.location, location!) > nearbyRadius
+        ) {
+          continue;
+        }
       } else if (!inAudience(target, progress, daysAway(membership, today))) {
         continue;
       }
       matched++;
       const devices = await devicesFor(ctx, membership);
       if (devices.length === 0) continue;
+      if (await sentOnDay(ctx, membership._id, today)) continue;
+      const customer = await ctx.db.get("users", membership.clientId);
       const name = customer?.name ?? "";
       const sent = await sendToCard(ctx, membership, {
         title: card.displayName,
         body: renderMessage(campaign.message, messageValues(target.type, progress, name, card.displayName)),
-      }, { campaignId }, await recentLog(ctx, membership._id), devices);
+      }, { campaignId }, null, devices, today);
       if (sent) queued++;
     }
 

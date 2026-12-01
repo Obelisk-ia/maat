@@ -3,7 +3,6 @@
 
 const exactHosts = ["fcm.googleapis.com", "android.googleapis.com"];
 const hostSuffixes = [
-  ".google.com", // Chrome
   ".push.apple.com", // Safari and iPhone
   ".push.services.mozilla.com", // Firefox
   ".notify.windows.com", // Edge
@@ -17,8 +16,9 @@ export function isPushServiceUrl(endpoint: string) {
   } catch {
     return false;
   }
+  const host = url.hostname.toLowerCase();
   return url.protocol === "https:" && !url.port && !url.username && !url.password &&
-    (exactHosts.includes(url.hostname) || hostSuffixes.some((suffix) => url.hostname.endsWith(suffix)));
+    (exactHosts.includes(host) || hostSuffixes.some((suffix) => host.length > suffix.length && host.endsWith(suffix)));
 }
 
 const base64Url = (text: string, length: number) => text.length === length && /^[A-Za-z0-9_-]+$/.test(text);

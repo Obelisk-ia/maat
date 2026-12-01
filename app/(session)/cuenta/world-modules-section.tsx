@@ -145,12 +145,12 @@ export function WorldModulesSection({ card, onChange }: {
         <div className="studio-two">
           <div className="studio-field">
             <Label htmlFor="world-link-menu">Enlace del menú</Label>
-            <Input id="world-link-menu" type="url" maxLength={240} placeholder="https://tunegocio.com/menu"
+            <Input id="world-link-menu" type="text" inputMode="url" maxLength={240} placeholder="https://tunegocio.com/menu"
               value={links.menuUrl ?? ""} onChange={(event) => updateLinks({ menuUrl: event.target.value })} />
           </div>
           <div className="studio-field">
             <Label htmlFor="world-link-maps">Google Maps</Label>
-            <Input id="world-link-maps" type="url" maxLength={240} placeholder="https://maps.app.goo.gl/..."
+            <Input id="world-link-maps" type="text" inputMode="url" maxLength={240} placeholder="https://maps.app.goo.gl/..."
               value={links.mapsUrl ?? ""} onChange={(event) => updateLinks({ mapsUrl: event.target.value })} />
           </div>
           <div className="studio-field">

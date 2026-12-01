@@ -67,21 +67,30 @@ export function CardDetail({ card, from, member, push, onBack, onShowQr, onLeave
     return () => { if (usual) meta?.setAttribute("content", usual); };
   }, [theme.statusBarColor]);
 
+  const sensoryRef = useRef({ goals, sound: world.sound, haptics: world.haptics, celebratePrize: world.celebratePrize });
+  const celebrationFrame = useRef(0);
+
+  useEffect(() => {
+    sensoryRef.current = { goals, sound: world.sound, haptics: world.haptics, celebratePrize: world.celebratePrize };
+  }, [goals, world.sound, world.haptics, world.celebratePrize]);
+
+  useEffect(() => () => cancelAnimationFrame(celebrationFrame.current), []);
+
   // Bring the card into view and play sensory/celebration effects when a new stamp arrives live.
   useEffect(() => {
     if (stamps > seenStamps.current) {
       const previous = seenStamps.current;
-      const unlockedPrize = goals.some((goal) => !goal.redeemed && goal.stamps > previous && goal.stamps <= stamps);
+      const { goals: currentGoals, sound, haptics, celebratePrize } = sensoryRef.current;
+      const unlockedPrize = currentGoals.some((goal) => !goal.redeemed && goal.stamps > previous && goal.stamps <= stamps);
       cardArea.current?.scrollIntoView({ block: "nearest" });
-      triggerStampSensory({ sound: world.sound, haptics: world.haptics, isPrize: unlockedPrize });
-      if (unlockedPrize && world.celebratePrize) {
-        const frame = requestAnimationFrame(() => setCelebrationRun((n) => n + 1));
-        seenStamps.current = stamps;
-        return () => cancelAnimationFrame(frame);
+      triggerStampSensory({ sound, haptics, isPrize: unlockedPrize });
+      if (unlockedPrize && celebratePrize) {
+        cancelAnimationFrame(celebrationFrame.current);
+        celebrationFrame.current = requestAnimationFrame(() => setCelebrationRun((n) => n + 1));
       }
     }
     seenStamps.current = stamps;
-  }, [stamps, goals, world.sound, world.haptics, world.celebratePrize]);
+  }, [stamps]);
 
   const menuHref = normalizeExternalUrl(world.links.menuUrl);
   const mapsHref = normalizeExternalUrl(world.links.mapsUrl);

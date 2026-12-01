@@ -46,7 +46,7 @@ export function QrStudio({ organizationId, card, cardLogoUrl }: {
   const site = process.env.NEXT_PUBLIC_SITE_URL || origin;
   const joinUrl = site ? new URL(joinPath(organizationId), site).href : "";
 
-  const logoChoice = chosenLogo ?? (cardLogoUrl ? "card" : "none");
+  const logoChoice = chosenLogo === "card" && !cardLogoUrl ? "none" : chosenLogo ?? (cardLogoUrl ? "card" : "none");
   const logoUrl = logoChoice === "card" ? cardLogoUrl : logoChoice === "custom" ? customLogo ?? null : null;
   const name = businessName ?? card.displayName;
   const colors = cardColors

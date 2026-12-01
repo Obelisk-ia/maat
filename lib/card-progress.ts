@@ -17,9 +17,17 @@ export function cardProgress(card: CardDetails, earned: number, redeemed: readon
   return { total, stamps, goals, ready, next, remaining: next ? next.stamps - stamps : null };
 }
 
-/** Whether delivering this prize starts a new card, given the owner's setting. */
-export function restartsCard(goals: { id: string }[], deliveredId: string, restartAfterFinalPrize: boolean) {
-  return restartAfterFinalPrize && goals.at(-1)?.id === deliveredId;
+/** Whether delivering this prize starts a new card, given the owner's setting and full-card progress. */
+export function restartsCard(
+  progress: { total: number; stamps: number; goals: { id: string; redeemed: boolean }[] },
+  deliveredId: string,
+  restartAfterFinalPrize: boolean,
+) {
+  return (
+    restartAfterFinalPrize &&
+    progress.stamps >= progress.total &&
+    progress.goals.every((goal) => goal.redeemed || goal.id === deliveredId)
+  );
 }
 
 export function missingStamps(count: number, card?: Pick<CardDetails, "world">) {

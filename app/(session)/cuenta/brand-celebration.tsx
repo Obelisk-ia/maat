@@ -19,6 +19,11 @@ type Particle = {
 /** Full-container brand-colored confetti burst when a stamp unlocks a prize. */
 export function BrandCelebration({ run, colors }: { run: number; colors: string[] }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const colorsRef = useRef(colors);
+
+  useEffect(() => {
+    colorsRef.current = colors;
+  }, [colors]);
 
   useEffect(() => {
     if (run <= 0) return;
@@ -39,7 +44,8 @@ export function BrandCelebration({ run, colors }: { run: number; colors: string[
     if (!ctx) return;
     ctx.scale(dpr, dpr);
 
-    const palette = colors.length > 0 ? colors : ["#f4c27f", "#7d4420", "#ffffff"];
+    const activeColors = colorsRef.current;
+    const palette = activeColors.length > 0 ? activeColors : ["#f4c27f", "#7d4420", "#ffffff"];
     const count = Math.min(84, Math.max(46, Math.round(width / 8)));
     const originY = Math.min(height * 0.36, 280);
     const particles: Particle[] = Array.from({ length: count }, (_, index) => {
@@ -102,7 +108,7 @@ export function BrandCelebration({ run, colors }: { run: number; colors: string[
       cancelAnimationFrame(rafId);
       ctx.clearRect(0, 0, width, height);
     };
-  }, [run, colors]);
+  }, [run]);
 
   return <canvas ref={canvasRef} className="world-celebration" aria-hidden="true" />;
 }

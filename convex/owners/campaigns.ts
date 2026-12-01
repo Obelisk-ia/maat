@@ -10,18 +10,20 @@ import {
   audienceProblem, defaultSendHour, firstSendHour, inAudience, lastSendHour, maxRules,
   messageProblem, ruleProblem, scheduleLimitDays, type Rule,
 } from "../../lib/reminders";
-import { dayKey, daysBetween, hourOf, timeAt } from "../../lib/stamp-day";
+import { dayKey, daysBetween, timeAt } from "../../lib/stamp-day";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { mutation, query, type QueryCtx } from "../_generated/server";
-import { locationOf } from "../customerLocations";
+import { isFreshLocation, locationOf } from "../customerLocations";
+import { isWebPushConfigured } from "../notifications";
 import { cardOf, isOrganizationActive } from "../organizations";
 import { audience, reminderRule } from "../reminderModel";
 import { batchSize, dailyLimitsOff, daysAway, devicesFor } from "../reminderSend";
 
-// A query may only look up so much; past this, counts say they're partial.
-const countLimit = 1500;
+// Bounded so per-customer reach/location lookups stay far under Convex's 4,096-query limit.
+const countLimit = 400;
 const statsDays = 30;
+const legacyCampaignLogLimit = 1000;
 
 async function ownedBusiness(ctx: QueryCtx) {
   const userId = await getAuthUserId(ctx);
@@ -40,8 +42,14 @@ async function ownedBusiness(ctx: QueryCtx) {
  * lets Convex reuse its cached answer, which a value that changes every minute never could.
  */
 const day = v.string();
+function isValidDay(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const [, y, m, d] = match;
+  return new Date(Date.UTC(Number(y), Number(m) - 1, Number(d))).toISOString().slice(0, 10) === value;
+}
 function checkDay(today: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(today))) throw new ConvexError("Fecha no válida.");
+  if (!isValidDay(today)) throw new ConvexError("Fecha no válida.");
 }
 
 const planOf = (ctx: QueryCtx, organizationId: Id<"organizations">) =>
@@ -49,10 +57,10 @@ const planOf = (ctx: QueryCtx, organizationId: Id<"organizations">) =>
 
 async function followedCards(ctx: QueryCtx, organizationId: Id<"organizations">) {
   const cards = await ctx.db.query("memberships")
-    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+    .withIndex("by_organization_and_leftAt", (q) => q.eq("organizationId", organizationId).eq("leftAt", undefined))
     .order("desc")
     .take(countLimit + 1);
-  return { partial: cards.length > countLimit, followed: cards.slice(0, countLimit).filter((card) => card.leftAt === undefined) };
+  return { partial: cards.length > countLimit, followed: cards.slice(0, countLimit) };
 }
 
 /** Sent and came back, for a set of notifications. */
@@ -78,16 +86,18 @@ export const overview = query({
     const card = cardOf(organization);
 
     const { followed, partial } = await followedCards(ctx, organization._id);
+    const now = Date.now();
     let reachable = 0;
     let sharedLocation = 0;
     let nearbyNow = 0;
     const activeRadius = organization.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters;
     for (const membership of followed) {
-      if ((await devicesFor(ctx, membership)).length) reachable++;
+      const devices = await devicesFor(ctx, membership);
+      if (devices.length) reachable++;
       const location = await locationOf(ctx, membership.clientId);
-      if (location) {
+      if (isFreshLocation(location, now)) {
         sharedLocation++;
-        if (organization.location && distanceMeters(organization.location, location) <= activeRadius) {
+        if (devices.length && organization.location && distanceMeters(organization.location, location!) <= activeRadius) {
           nearbyNow++;
         }
       }
@@ -97,7 +107,14 @@ export const overview = query({
     const recent = await ctx.db.query("notificationLog")
       .withIndex("by_organization", (q) => q.eq("organizationId", organization._id).gte("_creationTime", since))
       .order("desc")
-      .take(5000);
+      .take(2000);
+    // Dedicated index so large campaigns never push proximity logs out of the stats slice.
+    const recentProximity = await ctx.db.query("notificationLog")
+      .withIndex("by_organization_and_proximity", (q) =>
+        q.eq("organizationId", organization._id).eq("proximity", true).gte("_creationTime", since),
+      )
+      .order("desc")
+      .take(1000);
 
     const campaigns = (await ctx.db.query("campaigns")
       .withIndex("by_organization_and_day", (q) => q.eq("organizationId", organization._id))
@@ -111,26 +128,37 @@ export const overview = query({
       location: organization.location ?? null,
       proximityAlert: organization.proximityAlert ?? null,
       locationReach: { shared: sharedLocation, nearby: nearbyNow },
-      proximityStats: tally(recent.filter((entry) => entry.proximity === true)),
+      proximityStats: tally(recentProximity),
       sendHour: plan?.sendHour ?? defaultSendHour,
       rules: (plan?.rules ?? []).map((rule) => ({
         ...rule, stats: tally(recent.filter((entry) => entry.ruleId === rule.id)),
       })),
-      // Whether today's reminders already went, or the hour passed when they were saved.
-      doneForToday: plan?.lastRunDay === today,
+      // Whether today's reminders already went, or were deferred to tomorrow on save.
+      doneForToday: plan?.lastRunDay === today || plan?.skipUntilDay === today,
       reach: { customers: followed.length, reachable, partial },
-      campaigns: await Promise.all(campaigns.map(async (campaign) => ({
-        id: campaign._id,
-        message: campaign.message,
-        audience: campaign.audience,
-        scheduledFor: campaign.scheduledFor,
-        day: campaign.day,
-        status: campaign.status,
-        matched: campaign.matched,
-        ...tally(await ctx.db.query("notificationLog")
-          .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
-          .take(countLimit)),
-      }))),
+      campaigns: await Promise.all(campaigns.map(async (campaign) => {
+        const stats =
+          campaign.sent !== undefined && campaign.failed !== undefined && campaign.returned !== undefined
+            ? {
+                sent: campaign.sent,
+                pending: Math.max(0, campaign.queued - campaign.sent - campaign.failed),
+                failed: campaign.failed,
+                returned: campaign.returned,
+              }
+            : tally(await ctx.db.query("notificationLog")
+                .withIndex("by_campaign", (q) => q.eq("campaignId", campaign._id))
+                .take(legacyCampaignLogLimit));
+        return {
+          id: campaign._id,
+          message: campaign.message,
+          audience: campaign.audience,
+          scheduledFor: campaign.scheduledFor,
+          day: campaign.day,
+          status: campaign.status,
+          matched: campaign.matched,
+          ...stats,
+        };
+      })),
     };
   },
 });
@@ -145,23 +173,31 @@ export const preview = query({
   },
   handler: async (ctx, { audience, reminderDays, today }) => {
     checkDay(today);
+    const problem = audienceProblem(audience);
+    if (problem) throw new ConvexError(problem);
     const { organization } = await ownedBusiness(ctx);
     const card = cardOf(organization);
     const { followed, partial } = await followedCards(ctx, organization._id);
     const nearbyRadius = audience.radiusMeters ?? organization.proximityAlert?.radiusMeters ?? defaultProximityRadiusMeters;
+    const now = Date.now();
     let matched = 0;
     let reachable = 0;
     for (const membership of followed) {
       if (audience.type === "nearby") {
         if (!organization.location) continue;
+        const devices = await devicesFor(ctx, membership);
+        // Never expose proximity counts for muted/unreachable followers.
+        if (devices.length === 0) continue;
         const location = await locationOf(ctx, membership.clientId);
-        if (!location || distanceMeters(organization.location, location) > nearbyRadius) continue;
-      } else {
-        const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
-        const away = daysAway(membership, today);
-        if (!inAudience(audience, progress, away)) continue;
-        if (reminderDays !== undefined && (away === null || away < reminderDays)) continue;
+        if (!isFreshLocation(location, now) || distanceMeters(organization.location, location!) > nearbyRadius) continue;
+        matched++;
+        reachable++;
+        continue;
       }
+      const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
+      const away = daysAway(membership, today);
+      if (!inAudience(audience, progress, away)) continue;
+      if (reminderDays !== undefined && (away === null || away < reminderDays)) continue;
       matched++;
       if ((await devicesFor(ctx, membership)).length) reachable++;
     }
@@ -267,11 +303,19 @@ export const savePlan = mutation({
 
     const plan = await planOf(ctx, organization._id);
     const now = Date.now();
-    // If today's hour has already come, these start tomorrow instead of going out unexpectedly.
-    const lastRunDay = hourOf(now) >= sendHour ? dayKey(now) : plan?.lastRunDay;
-    const values = { sendHour, rules: clean, ...(lastRunDay ? { lastRunDay } : {}) };
-    if (plan) await ctx.db.patch("reminderPlans", plan._id, values);
-    else await ctx.db.insert("reminderPlans", { organizationId: organization._id, ...values });
+    const today = dayKey(now);
+    // Reminders fire at :05 past sendHour. Defer to tomorrow only if today's run slot already passed;
+    // moving sendHour later on the same day clears skipUntilDay without touching actual lastRunDay.
+    const slotPassed = now >= timeAt(today, sendHour) + 5 * 60_000;
+    const skipUntilDay = slotPassed ? today : undefined;
+    if (plan) {
+      await ctx.db.patch("reminderPlans", plan._id, { sendHour, rules: clean, skipUntilDay });
+    } else {
+      await ctx.db.insert("reminderPlans", {
+        organizationId: organization._id, sendHour, rules: clean,
+        ...(skipUntilDay ? { skipUntilDay } : {}),
+      });
+    }
     return null;
   },
 });
@@ -291,13 +335,13 @@ export const sendCampaign = mutation({
     if (audience.type === "nearby" && !organization.location) {
       throw new ConvexError("Primero guarda la ubicación de tu negocio para avisar a clientes cercanos.");
     }
-    if (!process.env.VAPID_PRIVATE_KEY) throw new ConvexError("Los avisos todavía no están configurados.");
+    if (!isWebPushConfigured()) throw new ConvexError("Los avisos todavía no están configurados.");
 
     const now = Date.now();
     let scheduledFor = now;
     if (schedule) {
       const { day, hour } = schedule;
-      const ahead = /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(day)) ? daysBetween(dayKey(now), day) : -1;
+      const ahead = isValidDay(day) ? daysBetween(dayKey(now), day) : -1;
       if (ahead < 0 || ahead > scheduleLimitDays) throw new ConvexError(`Elige una fecha de hoy a ${scheduleLimitDays} días.`);
       if (!Number.isInteger(hour) || hour < firstSendHour || hour > lastSendHour) {
         throw new ConvexError(`Elige una hora entre las ${firstSendHour}:00 y las ${lastSendHour}:00.`);
@@ -318,7 +362,7 @@ export const sendCampaign = mutation({
 
     const campaignId = await ctx.db.insert("campaigns", {
       organizationId: organization._id, createdBy: userId, audience, message: message.trim(),
-      scheduledFor, day, status: "scheduled", matched: 0, queued: 0,
+      scheduledFor, day, status: "scheduled", matched: 0, queued: 0, sent: 0, failed: 0, returned: 0,
     });
     const scheduledId = await ctx.scheduler.runAt(scheduledFor, internal.reminders.runCampaign, {
       campaignId, paginationOpts: { numItems: batchSize, cursor: null },

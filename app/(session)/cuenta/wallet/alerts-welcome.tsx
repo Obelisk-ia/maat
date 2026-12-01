@@ -20,10 +20,11 @@ const doneMs = 1600;
  * puts that tap in front of the customer as soon as Maat opens. A phone that already allowed
  * them never sees it.
  */
-export function AlertsWelcome({ push, quiet }: {
+export function AlertsWelcome({ push, quiet, onOpenChange }: {
   push: Push;
   /** Another window is open, so this one waits. */
   quiet: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tried, setTried] = useState(false);
@@ -32,6 +33,10 @@ export function AlertsWelcome({ push, quiet }: {
   // Some browsers start their installed app with notifications blocked, without ever asking, so
   // there it explains the way out. In a browser tab, blocked means the customer said no.
   const due = (state === "ask" || state === "blocked") && !busy && !quiet && account !== undefined;
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
 
   useEffect(() => {
     // Once per visit. While an allowed phone connects by itself it's busy, so nothing appears.
@@ -93,25 +98,25 @@ export function AlertsWelcome({ push, quiet }: {
   );
 }
 
-const LOCATION_PROMPT_KEY = "maat:location-welcome:v1";
+const LOCATION_PROMPT_KEY_PREFIX = "maat:location-welcome:v1:";
 
-function locationPromptSeen() {
+function locationPromptSeen(account: string) {
   try {
-    return window.localStorage.getItem(LOCATION_PROMPT_KEY) === "1";
+    return window.localStorage.getItem(`${LOCATION_PROMPT_KEY_PREFIX}${account}`) === "1";
   } catch {
     return false;
   }
 }
 
-function markLocationPromptSeen() {
+function markLocationPromptSeen(account: string) {
   try {
-    window.localStorage.setItem(LOCATION_PROMPT_KEY, "1");
+    window.localStorage.setItem(`${LOCATION_PROMPT_KEY_PREFIX}${account}`, "1");
   } catch {
     // Ignore storage errors.
   }
 }
 
-/** Asks the customer to enable location for nearby business alerts once push alerts have settled. */
+/** Asks the customer to enable location for nearby business alerts once push alerts are active and settled. */
 export function LocationWelcome({ location, push, quiet }: {
   location: CustomerLocation;
   push: Push;
@@ -119,18 +124,19 @@ export function LocationWelcome({ location, push, quiet }: {
 }) {
   const [open, setOpen] = useState(false);
   const shown = useRef(false);
-  const due = location.state === "ask" && push.state !== "ask" && push.state !== "loading" && !location.busy && !quiet;
+  const { account } = push;
+  const due = location.state === "ask" && push.state === "on" && account !== undefined && !location.busy && !quiet;
 
   useEffect(() => {
-    if (!due || shown.current || locationPromptSeen()) return;
+    if (!due || !account || shown.current || locationPromptSeen(account)) return;
     const timer = setTimeout(() => {
-      if (shown.current || locationPromptSeen()) return;
+      if (shown.current || locationPromptSeen(account)) return;
       shown.current = true;
-      markLocationPromptSeen();
+      markLocationPromptSeen(account);
       setOpen(true);
     }, settleMs + 300);
     return () => clearTimeout(timer);
-  }, [due]);
+  }, [due, account]);
 
   useEffect(() => {
     if (!open || location.state !== "on") return;

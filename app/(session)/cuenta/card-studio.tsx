@@ -47,8 +47,15 @@ export function CardStudio({ initial, logoUrl, backgroundUrl, stampLogoUrl, cove
   coverUrl: string | null;
   hasSavedCard: boolean;
 }) {
+  const [base, setBase] = useState(initial);
   const [draft, setDraft] = useState(initial);
   const [images, setImages] = useState<Partial<Record<CardImageSlot, ImageDraft>>>({});
+  // Sync live updates from another device when there are no unsaved local changes.
+  if (!sameCard(initial, base)) {
+    const locallyClean = sameCard(draft, base) && cardImageSlots.every((slot) => images[slot] === undefined);
+    setBase(initial);
+    if (locallyClean) setDraft(initial);
+  }
   const [tab, setTab] = useState<StudioTab>("card");
   const [previewMode, setPreviewMode] = useState<PreviewMode>("card");
   const [saving, setSaving] = useState(false);
@@ -175,7 +182,7 @@ export function CardStudio({ initial, logoUrl, backgroundUrl, stampLogoUrl, cove
   }
 
   return (
-    <form onSubmit={save}>
+    <form onSubmit={save} noValidate>
       <div className="owner-heading studio-heading">
         <div>
           <h1>Tu marca, en vivo</h1>

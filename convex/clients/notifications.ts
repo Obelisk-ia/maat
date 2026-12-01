@@ -3,14 +3,13 @@ import { cardProgress } from "../../lib/card-progress";
 import { distanceMeters, isValidCoordinates } from "../../lib/geo";
 import { arePushKeys, isPushServiceUrl } from "../../lib/push-subscription";
 import { messageValues, renderMessage } from "../../lib/reminders";
-import { dayKey, daysBetween } from "../../lib/stamp-day";
 import { internal } from "../_generated/api";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { mutation, query, type QueryCtx } from "../_generated/server";
 import { locationOf } from "../customerLocations";
-import { isMuted } from "../notifications";
+import { isMuted, isWebPushConfigured } from "../notifications";
 import { cardOf, isOrganizationActive } from "../organizations";
-import { dailyLimitsOff, devicesFor, recentLog, sendToCard } from "../reminderSend";
+import { dailyLimitsOff, recentLog, sendToCard } from "../reminderSend";
 import { currentClient } from "./currentClient";
 
 // A customer's phones, tablets and computers. Past this, the oldest is dropped.
@@ -24,6 +23,9 @@ const locationReportGapMs = 55_000;
 // A report from about the same place is only saved, and checked against businesses again, this often.
 const locationRefreshMs = 30 * 60_000;
 const locationMoveMeters = 50;
+// Never flood a user walking past multiple followed businesses in the same mall/neighborhood.
+const globalProximityCooldownMs = 2 * 60 * 60_000;
+const dayMs = 86_400_000;
 
 async function deviceAt(ctx: QueryCtx, endpoint: string) {
   return ctx.db.query("pushSubscriptions").withIndex("by_endpoint", (q) => q.eq("endpoint", endpoint)).unique();
@@ -126,7 +128,9 @@ export const sendTest = mutation({
     const user = await currentClient(ctx);
     const membership = membershipId ? await ownCard(ctx, user._id, membershipId) : null;
     const device = endpoint ? await deviceAt(ctx, endpoint) : null;
-    if (!device || device.userId !== user._id) return { sent: false as const, reason: "off" as const };
+    if (!device || device.userId !== user._id || device.signedOutAt !== undefined) {
+      return { sent: false as const, reason: "off" as const };
+    }
     if (membership && await isMuted(ctx, membership._id)) return { sent: false as const, reason: "muted" as const };
     if (device.lastTestAt !== undefined && Date.now() - device.lastTestAt < testWaitMs) {
       throw new ConvexError("Espera unos segundos antes de pedir otro aviso.");
@@ -135,7 +139,7 @@ export const sendTest = mutation({
     let message = { title: "Maat", body: "Aviso de prueba: así te llegarán los avisos.", url: "/cuenta", tag: "maat-test" };
     if (membership) {
       const organization = await ctx.db.get("organizations", membership.organizationId);
-      if (!organization) throw new ConvexError("No se encontró el negocio.");
+      if (!organization || !isOrganizationActive(organization)) throw new ConvexError("Este negocio no está disponible.");
       const name = cardOf(organization).displayName;
       message = {
         title: name,
@@ -178,51 +182,97 @@ export const reportLocation = mutation({
       await ctx.db.insert("customerLocations", { userId: user._id, ...coords, updatedAt: now });
     }
 
-    if (!process.env.VAPID_PRIVATE_KEY) {
+    if (!isWebPushConfigured()) {
       return { checked: 0, triggered: [] as string[] };
     }
 
+    // Load active push devices and muted cards once outside the business loop.
+    const activeDevices = (await ctx.db.query("pushSubscriptions")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .take(deviceLimit))
+      .filter((device) => device.signedOutAt === undefined);
+    if (activeDevices.length === 0) {
+      return { checked: 0, triggered: [] as string[] };
+    }
+    const mutedIds = new Set(
+      (await ctx.db.query("mutedCards").withIndex("by_user", (q) => q.eq("userId", user._id)).take(200))
+        .map((row) => row.membershipId),
+    );
+
     const memberships = await ctx.db.query("memberships")
       .withIndex("by_client_and_organization", (q) => q.eq("clientId", user._id))
-      .collect();
+      .take(200);
     const followed = memberships.filter((membership) => membership.leftAt === undefined);
-    const today = dayKey(now);
-    const triggered: string[] = [];
+
+    const candidates: {
+      membership: Doc<"memberships">;
+      organization: Doc<"organizations">;
+      distance: number;
+      cooldownDays: number;
+      message: string;
+    }[] = [];
 
     for (const membership of followed) {
+      if (mutedIds.has(membership._id)) continue;
       const organization = await ctx.db.get("organizations", membership.organizationId);
       if (!organization || !isOrganizationActive(organization)) continue;
       if (!organization.location || !organization.proximityAlert?.enabled) continue;
 
       const { radiusMeters, cooldownDays, message } = organization.proximityAlert;
       if (!message.trim()) continue;
-      if (distanceMeters(organization.location, coords) > radiusMeters) continue;
+      const distance = distanceMeters(organization.location, coords);
+      if (distance > radiusMeters) continue;
 
-      const devices = await devicesFor(ctx, membership);
-      if (devices.length === 0) continue;
+      candidates.push({ membership, organization, distance, cooldownDays, message });
+    }
 
-      const log = await recentLog(ctx, membership._id);
+    // Closest business wins; cap to 1 proximity push per report plus a global cooldown across restaurants.
+    candidates.sort((a, b) => a.distance - b.distance);
+    const triggered: string[] = [];
+    const logs = new Map<Id<"memberships">, Doc<"notificationLog">[]>();
+
+    for (const candidate of candidates) {
+      const log = await recentLog(ctx, candidate.membership._id);
+      logs.set(candidate.membership._id, log);
+      if (!dailyLimitsOff()) {
+        const recentGlobal = log.find(
+          (entry) => entry.proximity === true && entry.accepted !== false && now - entry._creationTime < globalProximityCooldownMs,
+        );
+        if (recentGlobal) {
+          return { checked: followed.length, triggered };
+        }
+      }
+    }
+
+    for (const candidate of candidates) {
+      const log = logs.get(candidate.membership._id) ?? [];
       if (!dailyLimitsOff()) {
         const recentProximity = log.find(
-          (entry) => entry.proximity === true && entry.accepted !== false && daysBetween(entry.day, today) < cooldownDays,
+          (entry) =>
+            entry.proximity === true &&
+            entry.accepted !== false &&
+            now - entry._creationTime < candidate.cooldownDays * dayMs,
         );
         if (recentProximity) continue;
       }
 
-      const card = cardOf(organization);
-      const progress = cardProgress(card, membership.stamps, membership.redeemedPrizes);
+      const card = cardOf(candidate.organization);
+      const progress = cardProgress(card, candidate.membership.stamps, candidate.membership.redeemedPrizes);
       const sent = await sendToCard(
         ctx,
-        membership,
+        candidate.membership,
         {
           title: card.displayName,
-          body: renderMessage(message, messageValues("nearby", progress, user.name, card.displayName)),
+          body: renderMessage(candidate.message, messageValues("nearby", progress, user.name, card.displayName)),
         },
         { proximity: true },
         log,
-        devices,
+        activeDevices,
       );
-      if (sent) triggered.push(card.displayName);
+      if (sent) {
+        triggered.push(card.displayName);
+        if (!dailyLimitsOff()) break;
+      }
     }
 
     return { checked: followed.length, triggered };

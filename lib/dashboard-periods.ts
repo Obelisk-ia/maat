@@ -32,7 +32,12 @@ export function periodRange(period: DashboardPeriod, today: string) {
       const end = addDays(monthStart(today, index - 10), -1);
       return { start, end, label: shortMonth.format(toDate(start)), title: longMonth.format(toDate(start)) };
     });
-    return { start: buckets[0].start, previousStart: monthStart(today, -23), buckets };
+    const start = buckets[0].start;
+    const previousStart = monthStart(today, -23);
+    // Match the exact elapsed day count in `start..today` so comparisons aren't skewed early in the month.
+    const elapsedDays = Math.round((toDate(today).getTime() - toDate(start).getTime()) / dayLength);
+    const previousEnd = addDays(previousStart, elapsedDays);
+    return { start, previousStart, previousEnd, buckets };
   }
 
   const days = period === "30d" ? 30 : 90;
@@ -45,7 +50,7 @@ export function periodRange(period: DashboardPeriod, today: string) {
     const label = shortDay.format(toDate(first));
     buckets.unshift({ start: first, end, label, title: first === end ? label : `${label} – ${shortDay.format(toDate(end))}` });
   }
-  return { start, previousStart: addDays(start, -days), buckets };
+  return { start, previousStart: addDays(start, -days), previousEnd: addDays(start, -1), buckets };
 }
 
 export type DayTotals = {

@@ -51,15 +51,17 @@ export const find = query({
       oneStampPerDay: oneStampPerDay(organization),
       matches: await Promise.all(memberships.map(async (membership) => {
         const redeemedPrizes = membership.redeemedPrizes ?? [];
-        const { goals, ready } = cardProgress(cardOf(organization), membership.stamps, redeemedPrizes);
+        const progress = cardProgress(cardOf(organization), membership.stamps, redeemedPrizes);
+        const { ready } = progress;
         return {
           membershipId: membership._id,
           // Delivering a prize takes this code, so only a search that already had it gets it back.
           code: code ? membership.code : null,
           stamps: membership.stamps,
+          completedCards: membership.completedCards ?? 0,
           redeemedPrizes,
           nextPrizeRestartsCard: ready.length > 0 &&
-            restartsCard(goals, ready[0].id, restartsAfterFinalPrize(organization)),
+            restartsCard(progress, ready[0].id, restartsAfterFinalPrize(organization)),
           recentPrizes: (await latestRedemptions(ctx, membership._id, 3)).map((redemption) => ({
             id: redemption._id, name: redemption.prizeName, at: redemption._creationTime,
             deliveredBy: redemption.deliveredBy,
@@ -94,14 +96,27 @@ export const add = mutation({
       throw new ConvexError("Este cliente ya recibió su sello de hoy. Puede ganar otro mañana.");
     }
 
-    // Cards from before visit counting get their number from the stamp records.
-    const visits = membership.visits ?? (await ctx.db.query("stampEvents")
-      .withIndex("by_membership", (q) => q.eq("membershipId", membershipId))
-      .collect()).length;
+    // Cards from before visit counting get both total and same-day counts from stamp records.
+    let visits = membership.visits;
+    let baseSameDayVisits = membership.sameDayVisits ?? 0;
+    if (visits === undefined) {
+      const events = await ctx.db.query("stampEvents")
+        .withIndex("by_membership", (q) => q.eq("membershipId", membershipId))
+        .collect();
+      visits = events.length;
+      let historicalSameDay = 0;
+      for (let i = 1; i < events.length; i++) {
+        if (sameStampDay(events[i - 1]._creationTime, events[i]._creationTime)) historicalSameDay++;
+      }
+      baseSameDayVisits = historicalSameDay;
+    }
+    const nextSameDayVisits = baseSameDayVisits + (sameDay ? 1 : 0);
     // A business that allows several stamps a day sees those repeats apart from visits on new days.
     await ctx.db.patch("memberships", membershipId, {
-      stamps: membership.stamps + 1, visits: visits + 1, lastVisitAt: now,
-      ...(sameDay && { sameDayVisits: (membership.sameDayVisits ?? 0) + 1 }),
+      stamps: membership.stamps + 1,
+      visits: visits + 1,
+      lastVisitAt: now,
+      ...(nextSameDayVisits > 0 || membership.visits === undefined ? { sameDayVisits: nextSameDayVisits } : {}),
     });
     await ctx.db.insert("stampEvents", { membershipId, organizationId: organization._id, staffId });
     await countToday(ctx, organization._id,

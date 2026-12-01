@@ -27,7 +27,8 @@ export default defineSchema({
     .index("email", ["email"])
     .index("phone", ["phone"])
     .index("by_client_phone", ["account.phone"])
-    .index("by_organization", ["account.organizationId"]),
+    .index("by_organization", ["account.organizationId"])
+    .index("by_organization_and_role", ["account.organizationId", "account.role"]),
   organizations: defineTable({
     name: v.string(),
     inviteCode: v.string(),
@@ -83,6 +84,7 @@ export default defineSchema({
   })
     .index("by_client_and_organization", ["clientId", "organizationId"])
     .index("by_organization", ["organizationId"])
+    .index("by_organization_and_leftAt", ["organizationId", "leftAt"])
     .index("by_code", ["code"]),
   // Who added each stamp, and when (_creationTime).
   stampEvents: defineTable({
@@ -133,14 +135,18 @@ export default defineSchema({
     lat: v.number(),
     lng: v.number(),
     updatedAt: v.number(),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_updatedAt", ["updatedAt"]),
   // A business's automatic reminders.
   reminderPlans: defineTable({
     organizationId: v.id("organizations"),
     sendHour: v.number(),
     rules: v.array(reminderRule),
-    // The last Mexico City day the reminders went out, so a day is never repeated.
+    // The last Mexico City day the reminders actually went out, so a day is never repeated.
     lastRunDay: v.optional(v.string()),
+    // Set when saved after today's sendHour so reminders start tomorrow unless sendHour moves later.
+    skipUntilDay: v.optional(v.string()),
   }).index("by_organization", ["organizationId"]),
   // One-time messages the owner sends.
   campaigns: defineTable({
@@ -155,6 +161,10 @@ export default defineSchema({
     // Filled in while it's sent.
     matched: v.number(),
     queued: v.number(),
+    // Running delivery counters so campaign history stays O(1) without scanning notificationLog.
+    sent: v.optional(v.number()),
+    failed: v.optional(v.number()),
+    returned: v.optional(v.number()),
   }).index("by_organization_and_day", ["organizationId", "day"]),
   // Every reminder or message sent to a customer's card, and when (_creationTime).
   notificationLog: defineTable({
@@ -177,8 +187,10 @@ export default defineSchema({
     returnedAt: v.optional(v.number()),
   })
     .index("by_membership", ["membershipId"])
+    .index("by_membership_and_day", ["membershipId", "day"])
     .index("by_campaign", ["campaignId"])
-    .index("by_organization", ["organizationId"]),
+    .index("by_organization", ["organizationId"])
+    .index("by_organization_and_proximity", ["organizationId", "proximity"]),
   // Each business's totals per Mexico City day, for the dashboard.
   dailyStats: defineTable({
     organizationId: v.id("organizations"),

@@ -3,7 +3,12 @@ export const maximumPasswordLength = 128;
 
 export function normalizePhone(input: string) {
   const compact = input.trim().replace(/[\s().-]/g, "");
-  const phone = /^\d{10}$/.test(compact) ? `+52${compact}` : compact;
+  // Strip Mexico's legacy mobile "1" prefix (+521XXXXXXXXXX or 521XXXXXXXXXX) and accept bare 52XXXXXXXXXX.
+  let phone = compact;
+  if (/^\d{10}$/.test(compact)) phone = `+52${compact}`;
+  else if (/^521\d{10}$/.test(compact)) phone = `+52${compact.slice(3)}`;
+  else if (/^52\d{10}$/.test(compact)) phone = `+52${compact.slice(2)}`;
+  else if (/^\+521\d{10}$/.test(compact)) phone = `+52${compact.slice(4)}`;
   if (phone.startsWith("+52") && !/^\+52\d{10}$/.test(phone)) return null;
   return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : null;
 }
@@ -20,11 +25,13 @@ function groupNational(digits: string) {
 export function formatPhoneInput(input: string) {
   const international = input.trimStart().startsWith("+");
   let digits = input.replace(/\D/g, "");
-  // A full number with Mexico's prefix (typed, pasted or autofilled) is shown as a national one.
-  if (digits.length === 12 && digits.startsWith("52")) digits = digits.slice(2);
+  // A full number with Mexico's prefix (typed, pasted or autofilled, including legacy +52 1) is shown as national.
+  if (digits.length === 13 && digits.startsWith("521")) digits = digits.slice(3);
+  else if (digits.length === 12 && digits.startsWith("52")) digits = digits.slice(2);
   else if (international) {
     if (!digits.startsWith("52")) return `+${digits.slice(0, 15)}`;
-    return digits.length > 2 ? `+52 ${groupNational(digits.slice(2, 12))}` : `+${digits}`;
+    const body = digits.startsWith("521") && digits.length > 3 ? digits.slice(3, 13) : digits.slice(2, 12);
+    return digits.length > 2 ? `+52 ${groupNational(body)}` : `+${digits}`;
   }
   return groupNational(digits.slice(0, 10));
 }

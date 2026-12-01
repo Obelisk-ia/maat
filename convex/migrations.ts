@@ -92,34 +92,54 @@ export const moveCustomerLocations = internalMutation({
 });
 
 /**
- * Counts each business's following customers into organizationTotals. Needed once for businesses from
- * before the totals; each business is counted in its own transaction, so it's exact and running it
- * again changes nothing.
+ * Counts each business's following customers into organizationTotals in paginated batches so it
+ * never exceeds Convex's scheduled-function or document-read limits.
  *
  *   npx convex run migrations:backfillOrganizationTotals
  */
 export const backfillOrganizationTotals = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const organizations = await ctx.db.query("organizations").collect();
-    for (const organization of organizations) {
-      await ctx.scheduler.runAfter(0, internal.migrations.countOrganizationCustomers, { organizationId: organization._id });
+  args: { paginationOpts: v.optional(paginationOptsValidator) },
+  handler: async (ctx, { paginationOpts }) => {
+    const page = await ctx.db.query("organizations").paginate(paginationOpts ?? { numItems: 100, cursor: null });
+    for (const organization of page.page) {
+      await ctx.scheduler.runAfter(0, internal.migrations.countOrganizationCustomers, {
+        organizationId: organization._id,
+        paginationOpts: { numItems: 500, cursor: null },
+        counted: 0,
+      });
     }
-    return { businesses: organizations.length };
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.migrations.backfillOrganizationTotals, {
+        paginationOpts: { numItems: paginationOpts?.numItems ?? 100, cursor: page.continueCursor },
+      });
+    }
+    return { businesses: page.page.length, done: page.isDone };
   },
 });
 
 export const countOrganizationCustomers = internalMutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, { organizationId }) => {
-    const cards = await ctx.db.query("memberships")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-      .collect();
-    const customers = cards.filter((card) => card.leftAt === undefined).length;
+  args: {
+    organizationId: v.id("organizations"),
+    paginationOpts: v.optional(paginationOptsValidator),
+    counted: v.optional(v.number()),
+  },
+  handler: async (ctx, { organizationId, paginationOpts, counted }) => {
+    const page = await ctx.db.query("memberships")
+      .withIndex("by_organization_and_leftAt", (q) => q.eq("organizationId", organizationId).eq("leftAt", undefined))
+      .paginate(paginationOpts ?? { numItems: 500, cursor: null });
+    const customers = (counted ?? 0) + page.page.length;
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.migrations.countOrganizationCustomers, {
+        organizationId,
+        paginationOpts: { numItems: paginationOpts?.numItems ?? 500, cursor: page.continueCursor },
+        counted: customers,
+      });
+      return { customers, done: false };
+    }
     const row = await totalsOf(ctx, organizationId);
     if (row) await ctx.db.patch("organizationTotals", row._id, { customers });
     else await ctx.db.insert("organizationTotals", { organizationId, customers });
-    return { customers };
+    return { customers, done: true };
   },
 });
 

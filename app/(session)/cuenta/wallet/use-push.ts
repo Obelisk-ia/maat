@@ -73,6 +73,7 @@ export function usePush() {
   const [tested, setTested] = useState<{ membershipId?: string; skipped?: "off" | "muted" }>();
   const working = useRef(false);
   const connectedAlone = useRef(false);
+  const triedUnsubscribeEndpoint = useRef<string | null>(null);
 
   const account = status?.userKey;
   if (account && off === undefined) setOff(switchedOff(account));
@@ -161,10 +162,15 @@ export function usePush() {
     queueMicrotask(() => void connect("allowed"));
   }, [disconnected, device, connect]);
 
-  // Switched off, yet the browser still holds a subscription (someone else's): end it.
+  // Switched off, yet the browser still holds a subscription (someone else's): end it once per endpoint.
   useEffect(() => {
     if (off !== true || !device?.endpoint || !latest || latest.subscribed) return;
-    void currentSubscription().then((subscription) => subscription?.unsubscribe()).then(refresh).catch(() => {});
+    if (triedUnsubscribeEndpoint.current === device.endpoint) return;
+    triedUnsubscribeEndpoint.current = device.endpoint;
+    void currentSubscription()
+      .then((subscription) => subscription?.unsubscribe())
+      .then((unsubscribed) => { if (unsubscribed) return refresh(); })
+      .catch(() => {});
   }, [off, device, latest, refresh]);
 
   let state: PushState = "loading";
@@ -182,7 +188,7 @@ export function usePush() {
     try {
       await pushStep("servidor", 10_000, unsubscribe({ endpoint: subscription.endpoint }));
     } finally {
-      await subscription.unsubscribe();
+      await pushStep("suscripcion", 6000, subscription.unsubscribe()).catch(() => {});
     }
   }
 
@@ -196,7 +202,11 @@ export function usePush() {
       : state === "ask" ? failure : undefined,
     /** After the customer changed a setting. Call it straight from a tap. */
     recheck: () => {
-      if ("Notification" in window && Notification.permission === "granted") return connect("button");
+      if ("Notification" in window && Notification.permission === "granted") {
+        if (account) setSwitchedOff(account, false);
+        setOff(false);
+        return connect("button");
+      }
       setError("Todavía no están permitidos.");
       return refresh();
     },
@@ -243,10 +253,14 @@ export function usePush() {
     forgetDevice: async () => {
       // Not a choice to switch them off: signing in again turns them back on.
       connectedAlone.current = true;
-      if (!device?.endpoint) return;
       // Signing out never waits long for a phone that doesn't answer.
       await Promise.race([
-        markSignedOut({ endpoint: device.endpoint }).catch(() => {}),
+        (async () => {
+          const subscription = await pushStep("consulta", 3000, currentSubscription()).catch(() => null);
+          const endpoint = device?.endpoint ?? subscription?.endpoint;
+          if (endpoint) await markSignedOut({ endpoint }).catch(() => {});
+          if (subscription) await subscription.unsubscribe().catch(() => {});
+        })(),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]);
     },

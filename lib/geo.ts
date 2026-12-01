@@ -14,6 +14,8 @@ export const minProximityCooldownDays = 1;
 export const maxProximityCooldownDays = 30;
 export const defaultProximityCooldownDays = 1;
 export const proximityCooldownOptions = [1, 3, 7, 15, 30] as const;
+// A location older than this is treated as stale for "nearby right now" targeting.
+export const locationFreshMs = 2 * 60 * 60_000;
 
 export const defaultProximityMessage = "{nombre}, estás cerca de {negocio}. ¡Pasa por tu sello!";
 
@@ -51,9 +53,10 @@ export function parseLocationInput(input: string): Coordinates | null {
   if (!trimmed) return null;
 
   const patterns = [
-    /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
-    /[?&](?:q|ll|query|center)=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
+    // Exact place pin coordinates take precedence over the panned map viewport center (@lat,lng).
     /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/,
+    /[?&](?:q|ll|query|center)=(-?\d+(?:\.\d+)?)(?:,|%2C)\s*(-?\d+(?:\.\d+)?)/i,
+    /@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/,
     /^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/,
   ];
 
